@@ -135,6 +135,49 @@ class Session(Service):
         parsed=parse(answer);require(isinstance(parsed,list),'执行原答格式不符')
         self.log('worker_return',rows=parsed,raw=digest(answer))
         return dict(answer=answer,model=z['model'],id=z['id'])
+    def run_local_example(self,jid):
+        # Installed only in the dedicated offline demo subprocess. No ordinary/real provider.
+        require(not self.channel.live and not (self.r/'受控转发').exists()
+                and (self.r/'面板版本').is_file() and self.r.name.startswith('duo-')
+                and self.channel.positions==[('A',0)] and self.channel.count['worker']==0,
+                '只允许本机离线示例的首次核稿')
+        require(self.channel.expected and [x['text'] for x in self.channel.expected]==
+                ['公开说明：青山书市预计周日开幕','宣传稿：青山书市保证周日开幕'],'只准内置公开演示材料')
+        with L.store() as d:
+            require(L.isolated_opencode_ready(d) and not d['jobs'] and len(d['tickets'])==1,
+                    '须用当前进程的独立演练库')
+            t=L.by(d,'tickets',jid)
+            require(t['kind']=='work' and t.get('flow') and t['step']=='single'
+                    and not t.get('retryOf') and not t.get('replaces'),'只允许一个本地演练分项')
+            m=L.by(d,'members',t['member'])
+            src=L.by(d,'sources',m['source'])
+            require(src['kind']=='local_sim' and src.get('isolatedSim') is True and
+                    Path(src['endpoint'])==self.r and src.get('destination')==self.route==t.get('destination')
+                    and L._ISOLATED_RECEIVERS.get(str(self.r)) is self,'本场限定接收器不符')
+            msg=L.outgoing(d,'work',t['prompt'],numbered=True)
+            now=time.time()
+            j=dict(t,start=now,deadline=now+t['workSeconds'],status='运行中',answer='',leadEpoch=d['leadEpoch'],
+                   model=m['model'],source=src['id'],name=m['name'],takenAt=now)
+            L.workshop.register(L,d,t,j)
+            d['tickets'].remove(t)
+            d['jobs'].insert(0,j)
+        try:
+            L._handoff(jid,t,msg)
+            def release():
+                L._check_dispatch(jid,t,msg,release=True)
+            response=L._call_isolated_sim(src,m,msg,before_send=release)
+            answer=response['answer']
+            require(isinstance(answer,str) and answer.strip() and response.get('receiptId'),'缺本机回执')
+            with L.store() as d:
+                j=L.by(d,'jobs',jid)
+                require(j['status']=='运行中' and j.get('releasedAt') and j.get('flow')==t['flow']
+                        and j['configRev']==d['rev'] and not d['paused'],'原单已变化')
+                j.update(status='已完成',end=time.time(),receivedAt=time.time(),answer=answer,
+                         receipt=L.digest(answer),receiptId=response['receiptId'],served='',simulated=True)
+        except Exception:
+            L._withdraw_unsent(jid)
+            raise
+
     def previous(self,proof,current,mode):
         # Only the immediately preceding displayed turn can be an implicit target.
         sid,turn=proof['sid'],proof['turn']
@@ -300,7 +343,8 @@ if __name__=='__main__':
         srv.panelkey=sys.stdin.readline().strip()
         cfg=parse(sys.stdin.readline());require(len(srv.panelkey)>=32 and 0<cfg['end']-time.monotonic()<=900,'控制参数不符')
         require(cfg['live'] is False,'只允许离线模拟')
-        srv.svc=Session(r,**cfg);print(srv.server_port,flush=True)
+        srv.svc=Session(r,**cfg)
+        print(srv.server_port,flush=True)
         def shut():
             sys.stdin.readline();srv.svc.channel.stopped=True;srv.shutdown()
         threading.Thread(target=shut,daemon=True).start()

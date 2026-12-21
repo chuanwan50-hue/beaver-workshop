@@ -14,17 +14,35 @@ LABELS={'codex':'Codex','agy':'反重力','claude':'Claude Code','codebuddy':'Co
 LEVELS=['default','low','medium','high','xhigh','max']
 ACTIONS=['自动拆单','自动派活','原人补一次','智能额度调度','跨模型交接','自动验收']
 def family(m):
-    first=m.split('/')[-1].lower()
-    for pattern,name in [('gpt|o[134]|codex','gpt'),('gemini','gemini'),('claude','claude'),('deepseek','deepseek'),('glm','glm'),('qwen','qwen'),('kimi','kimi'),('grok','grok')]:
-        if re.match(pattern,first):return name
+    parts=m.lower().split('/') if isinstance(m,str) else []
+    if not parts or any(not part or part in ('group','auto') for part in parts):return ''
+    model=parts[-1]
+    if re.fullmatch(r'(?:codex|o[134])(?:[-._][a-z0-9][a-z0-9._+@-]*)?',model):return 'gpt'
+    families=('gpt','gemini','claude','deepseek','glm','qwen','kimi','grok','minimax')
+    if len(parts)==1 and model in families:return model
+    for name in families:
+        if re.fullmatch(name+r'(?:[-._][a-z0-9]|[0-9])[a-z0-9._+@-]*',model):return name
     return ''
 def slots(t,i):
+    import model_posts as posts
     out={}
     for n,row in enumerate(t['model'][i]):
         if not t['roles'][i][2 if n==3 else 1]:continue
         level=row[2] if len(row)>2 and row[2] else LEVELS[row[1]]
-        options=out.setdefault(t['catalog'][i][row[0]],[])
+        name=t['catalog'][i][row[0]]
+        if posts.self_target(t,i,name) or not posts.allows(t,i,name,2 if n==3 else 1):continue
+        options=out.setdefault(name,[])
         if level not in options:options.append(level)
+    if 'modelRoles' in t:
+        for m in t['catalog'][i]:
+            if posts.self_target(t,i,m):continue
+            if posts.allows(t,i,m,posts.BOT) or posts.allows(t,i,m,posts.WORK) or posts.allows(t,i,m,posts.REVIEW):
+                slots_for_model=[]
+                if posts.allows(t,i,m,posts.BOT) or posts.allows(t,i,m,posts.WORK):slots_for_model+=t['model'][i][:3]
+                if posts.allows(t,i,m,posts.REVIEW):slots_for_model+=t['model'][i][3:]
+                for row in slots_for_model:
+                    level=row[2] if len(row)>2 else LEVELS[row[1]]
+                    if level not in out.setdefault(m,[]):out[m].append(level)
     return out
 def digest(x):
     return hashlib.sha256(json.dumps(x,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
@@ -65,7 +83,8 @@ def describe(d,config):
     elif d['paused']:
         base['notice']='已暂停新单，恢复后才可登记。'
     elif t and t['r'][0]>=0:
-        lead=t['r'][0];name=t['catalog'][lead][t['model'][lead][0][0]]
+        import model_posts
+        lead=t['r'][0];name=model_posts.lead_model(t,lead)
         for i,k in enumerate(t['kinds']):
             if i==lead or not t['enabled'][i]:continue
             choices=slots(t,i)
@@ -256,6 +275,15 @@ def prepare(d,form):
     check(lf or not any(t['roles'][t['kinds'].index(k)][2] for k in conns),'主导家族未知，不能授权正式评审')
     g=dict(projects=projects,permission=form['permission'],expires=int(time.time())+3600*form['hours'],calls=form['calls'],manual=form['manual'],flags=t['flags'],old='none',allow_rules=True,
         lead=dict(kind=t['kinds'][lead],provider=base['provider'],model=base['lead'],family=lf or 'unknown'),connections=conns)
+    if 'modelRoles' in t:
+        import extension_bridge
+        for kind,conn in conns.items():
+            cid=t['modelRoles']['sources'][t['kinds'].index(kind)]
+            if cid:
+                assigned=extension_bridge.assigned(L.home(),t,[cid])[kind]
+                check(all(assigned.get(k)==conn.get(k) for k in ('url','source','key_env','models')),
+                      '填写的渠道与已采用的分工不一致，请先核对接收方')
+                conn['remaining']=assigned['remaining']
     checked=validated(copy.deepcopy(g));checked.pop('expires')
     import panel
     book=panel.read_book(d)

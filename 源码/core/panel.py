@@ -51,6 +51,9 @@ def checked(t):
                 slots.append([row[0],row[1]])
         clean_models.append(slots)
     out={k:copy.deepcopy(t[k]) for k in (*sizes,'order','review','old','term','kinds')}
+    if 'modelRoles' in t:
+        import model_posts
+        out['modelRoles']=model_posts.checked(t)
     out['model']=clean_models
     out['previous']=list(previous)
     out['until']=int(round(until)) if (until and out['order'] and out['term']) else 0
@@ -69,7 +72,7 @@ def read_book(d):
         return dict(index=b,text='',origin='手册不可读，请核对文件大小和格式')
     try: text=src.read_text(encoding='utf-8-sig').strip()
     except (UnicodeError,OSError):text=''
-    origin='独立文件 · '+src.name if custom else '分享版 1.1.3 · 通用八节'
+    origin='独立文件 · '+src.name if custom else '分享版 1.1.5 · 通用八节'
     return dict(index=b,text=text,origin=origin if text else '无可读正文')
 def connection(d):
     from onboarding import status_line
@@ -87,7 +90,11 @@ def active_team(d):
             prior=next((m for m in d['members'] if m['id']==d.get('prefer')),None)
             k=next((r['kind'] for r in d['sources'] if prior and r['id']==prior['source']),None)
             prior_order=previous or ([KINDS.index(k)] if k in KINDS else [])
-            eligible=[i for i in range(len(KINDS)) if i!=active['r'][0] and active['enabled'][i] and active['roles'][i][1]]
+            import model_posts
+            eligible=[i for i in range(len(KINDS)) if active['enabled'][i] and active['roles'][i][1]
+                      and (i!=active['r'][0] or 'modelRoles' in active and any(
+                          model_posts.allows(active,i,m,model_posts.WORK) and not model_posts.self_target(active,i,m)
+                          for m in active['catalog'][i]))]
             active['order']=[i for i in prior_order if i in eligible]
             active['r'][1]=(active['order'] or eligible or [-1])[0]
         else:
@@ -126,7 +133,7 @@ def state(d,found):
         draft.setdefault('previous',[])
         draft.setdefault('until',0)
     extras=extension_bridge.summary(L.home())
-    return dict(coverage=bool(d.get("coverageHints")),extras=extras,quota=quota_view(d),connection=connection(d),offlineDemo=desktop_link.available(),rev=d['rev'],seq=d.get('panelSeq',0),paused=d['paused'],available=list(found),groups=cfg['groups'],
+    return dict(modelRoleVersion=1,coverage=bool(d.get("coverageHints")),extras=extras,quota=quota_view(d),connection=connection(d),offlineDemo=desktop_link.available(),rev=d['rev'],seq=d.get('panelSeq',0),paused=d['paused'],available=list(found),groups=cfg['groups'],
                 active=active,draft=draft,book=read_book(d),digest=view['sha256'],expiry=d.get('panelExpiry',''),
                 jobs=beaver_view.project(L.home())+desktop_link.jobs(L.home(),extras['alerts'])+job_view.project(d),until=d.get('until',0),updated=datetime.datetime.now().strftime('%H:%M:%S'))
 def process(a):
@@ -192,20 +199,29 @@ def process(a):
                 d['panelExpiry']=v
             else:
                 t=checked(a.get('team'))
+                for old in ('panelActive','panelDraft'):
+                    if 'modelRoles' in (d.get(old) or {}):
+                        require('modelRoles' in t,'旧版不能覆盖按型号分工，请更新客户端')
                 if op=='draft':d['panelDraft']=t
                 else:
                     frozen=copy.deepcopy(t)
                     preferred={k:frozen[k] for k in ('kinds','enabled','roles','catalog','model','r','term','review','order')}
                     preferred['model']=[[[row[0],row[1]] for row in slots] for slots in frozen['model']]
                     preferred['r'][2]=t['review']
-                    require(t['review']==-1 or t['review']!=t['r'][0] and t['audits'][t['review']]!=1,'正式评审不能选主导或仅轻审成员')
+                    import model_posts
+                    require(t['review']==-1 or model_posts.independent_candidate(t,t['review'])
+                            and t['audits'][t['review']]!=1,'须有独立家族的正式评审型号')
                     if t['old'] in (1,2,3) or not t['order']:preferred['r'][1]=-1
                     if t['old']==3:preferred['r'][2]=preferred['review']=-1
                     keep_draft=checked(a['draft']) if a.get('draft') is not None else None
                     rev0=d['rev']
                     if t['term'] and t['until']:
                         require(t['until']>time.time()*1000,'草稿中的优先期限已到，请重新选择期限或恢复原偏好')
-                    extension_bridge.web_commit(d,preferred,found)
+                    if 'modelRoles' in t:
+                        require(t['r'][0]>=0,'请指定主导')
+                        model_posts.lead_model(t,t['r'][0])
+                        extension_bridge.commit_models(d,preferred,t,found)
+                    else:extension_bridge.web_commit(d,preferred,found)
                     if d.get('until') and t['term'] and t['until']:
                         d['until']=min(t['until']/1000,time.time()+board.TERM_DAYS[t['term']]*86400)
                     until_sec=d.get('until',0) or 0
@@ -222,10 +238,18 @@ def main():
     try:
         raw=sys.stdin.buffer.read(524289);require(len(raw)<=524288,'输入过大')
         a=json.loads(raw.decode('utf-8-sig'));rid=a.get('id',0);require(type(rid)==int)
+        op=a.get('op')
+        require(op in ('state','jobs','guide','draft','rule','book','pause','quit','bot','coverage',
+                       'apply','onboard','detect','preview','connect','disconnect','extras','expiry','cancel','quota','demo'),
+                '不支持的面板操作')
+        if op=='extras':
+            require(a.get('section') in ('summary','channels','hosts','video'),'不支持的扩展操作')
         root=Path(os.environ['BEAVER_DATA'])
-        require(root.is_absolute() and root.name in ('工坊数据','自测数据'),'未指定隔离工作区')
+        require(root.is_absolute() and root.name in ('工坊数据','自测数据'),'未指定工坊数据目录')
         require(not root.is_symlink() and not root.parent.is_symlink(),'工坊数据路径包含符号链接，请使用原始文件夹')
         try:
+            if sys.platform=='darwin' and root.parent.name=='河狸工坊':
+                root.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
             root.mkdir(mode=0o700,parents=True,exist_ok=True)
         except (FileExistsError,NotADirectoryError):
             raise ValueError('工坊数据目录被同名文件占用，请保留原文件并检查安装位置')
@@ -233,12 +257,15 @@ def main():
             require(root.stat().st_uid==os.getuid(),'工坊数据属于其他用户，请使用自己的数据目录')
         for suffix in ('','-journal','-wal','-shm'):
             p=root/('legion.sqlite3'+suffix)
-            require(not p.is_symlink() and (not p.exists() or (p.is_file() and p.stat().st_nlink==1)),'隔离数据库路径异常，请检查工坊数据目录并保留原文件')
+            require(not p.is_symlink() and (not p.exists() or (p.is_file() and p.stat().st_nlink==1)),'数据库路径异常，请检查工坊数据目录并保留原文件')
         if (sys.platform=='darwin' or os.name=='nt') and a.get('op')=='state':
             # An unchanged SQLite row can be read successfully even in a read-only store.
             db=root/'legion.sqlite3'
             require(os.access(root,os.W_OK) and (not db.exists() or os.access(db,os.W_OK)),
                     '工坊数据目录或数据库只读，请检查原数据的写入权限后重新读取')
+        if op=='state' and root.name=='工坊数据':
+            import upgrade_v4
+            upgrade_v4.upgrade_public(root)
         with L.use_home(root):data=process(a)
         answer=dict(id=rid,ok=True,data=data)
     except json.JSONDecodeError:

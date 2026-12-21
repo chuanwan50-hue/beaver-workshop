@@ -253,13 +253,20 @@ def choose(
     *,
     exclude: Iterable[str] = (),
     pinned: str | None = None,
+    discussion: bool = False,
+    target: str | None = None,
 ) -> dict[str, Any]:
     """按已采用的 V3 分工与连接状态选出本次派发目标。
 
     返回所选连接的浅拷贝，并写入 kind/model/effort 三键；不修改任何输入。
     无法选派或参数不合法时抛出带中文原因的 ValueError。
     """
+    import model_posts as posts
+    from beaver_assignment import _family
     _validate_team(team)
+    scoped='modelRoles' in team
+    if scoped:posts.checked(team)
+    _require(not discussion or slot!=3,'讨论不能作为正式评审')
     _require(_in_range(slot, 4), 'slot 必须是 0（日常）、1（重）、2（轻）或 3（正式评审）')
     exhausted_sources = _scan_connections(connections)
     exclude_items = _parse_exclude(exclude)
@@ -280,8 +287,14 @@ def choose(
     banned_families: set[str] = set()
     if is_formal_review:
         if lead_kind is not None:
-            excluded_kinds.add(lead_kind)
-            banned_families.add(_require_known_family(connections, lead_kind, '主导'))
+            if scoped:
+                from onboarding import family as actual_family
+                lead_family=actual_family(posts.lead_model(team,lead_idx))
+                _require(bool(lead_family),'主导家族未知，禁止派审')
+                banned_families.add(lead_family)
+            else:
+                excluded_kinds.add(lead_kind)
+                banned_families.add(_require_known_family(connections, lead_kind, '主导'))
         for item in exclude_items:
             if item in connections:
                 excluded_kinds.add(item)
@@ -293,6 +306,13 @@ def choose(
     else:
         excluded_kinds.update(exclude_items)
 
+    if target:
+        _require(scoped,'请先采用按型号分工')
+        matches=[i for i,k in enumerate(KINDS) if target in connections.get(k,{}).get('models',{})
+                 and target in team['catalog'][i]]
+        _require(len(matches)==1,'点名型号无唯一来源，不换人')
+        _require(pinned_idx in (None,matches[0]),'原单与点名不一致')
+        pinned_idx=matches[0]
     if pinned_idx is not None:
         raw_candidates = [pinned_idx]
         target_label = '固定原人'
@@ -314,13 +334,13 @@ def choose(
 
     for idx in raw_candidates:
         kind = KINDS[idx]
-        if idx == lead_idx:
+        if idx == lead_idx and not scoped:
             reasons.append(f'{kind}：为当前主导，已排除')
             continue
         if not team['enabled'][idx]:
             reasons.append(f'{kind}：未启用')
             continue
-        if not team['roles'][idx][role_idx]:
+        if not (discussion and scoped) and not team['roles'][idx][role_idx]:
             reasons.append(f'{kind}：未开启{role_name}岗位')
             continue
         if is_formal_review and team['audits'][idx] == 1:
@@ -335,16 +355,51 @@ def choose(
             reasons.append(f'{kind}：缺少连接（来源不可用）')
             continue
 
+        model_name, effort = _resolve_preset(team, idx, slot)
+        if scoped and is_formal_review and not target:
+            # Inspect every adopted model in the approved connection before moving on.
+            from onboarding import family as identify_family
+            choices=[]
+            for name in team['catalog'][idx]:
+                if posts.self_target(team,idx,name) or not posts.allows(team,idx,name,posts.REVIEW):
+                    continue
+                fam=identify_family(name)
+                if not fam or conn.get('family') not in (None,'unknown',fam):
+                    continue
+                if _family(fam) in {_family(v) for v in banned_families}:
+                    continue
+                if _check_model_effort(kind,conn,name,effort) is None:
+                    choices.append(name)
+            if not choices:
+                reasons.append(f'{kind}：没有同时满足岗位、家族回避和档位的型号')
+                continue
+            model_name=min(choices,key=lambda name:(name!=model_name,name))
+        if scoped and not is_formal_review and not target:
+            choices=[name for name in team['catalog'][idx] if not posts.self_target(team,idx,name)
+                     and posts.allows(team,idx,name,posts.BOT if discussion else posts.WORK)
+                     and _check_model_effort(kind,conn,name,effort) is None]
+            if choices:
+                model_name=min(choices,key=lambda name:(name!=model_name,name))
+        if target:model_name=target
+        if scoped:
+            if posts.self_target(team,idx,model_name) or not posts.allows(team,idx,model_name,posts.BOT if discussion else role_idx):
+                reasons.append(f'{kind}：型号无对应岗位或为本次主导')
+                continue
+            from onboarding import family as actual_family
+            known=actual_family(model_name)
+            if known and conn.get('family') not in (None,'unknown',known):
+                reasons.append(f'{kind}：型号与登记家族冲突')
+                continue
+            conn=dict(conn,family=known or 'unknown')
         if is_formal_review:
             family = _norm_family(conn.get('family'))
-            if not family:
+            if not family or family=='unknown':
                 reasons.append(f'{kind}：家族未知，正式评审禁用')
                 continue
-            if family in banned_families:
+            if _family(family) in {_family(v) for v in banned_families}:
                 reasons.append(f'{kind}：属于回避家族，正式评审禁用')
                 continue
 
-        model_name, effort = _resolve_preset(team, idx, slot)
         support_err = _check_model_effort(kind, conn, model_name, effort)
         if support_err is not None:
             reasons.append(support_err)

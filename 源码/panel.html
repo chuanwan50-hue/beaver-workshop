@@ -2136,7 +2136,7 @@ function setOld(){let i=+$('pop').querySelector('input:checked').value;closePop(
 function setup(){
 
  
- let d=s.d,l=lead(d),a=lead(s.active),w=d.r[1],c=memberIDs(d).filter(i=>d.roles[i][0]),q=roster(d,2),candidate=q.filter(i=>i!==l&&d.audits[i]!==1&&hasAvail(i)),preselect=d.review<0?candidate:[d.review].filter(i=>candidate.includes(i)),lines=[
+ let d=s.d,l=lead(d),a=lead(s.active),w=d.r[1],c=memberIDs(d).filter(i=>d.roles[i][0]),q=roster(d,2),candidate=q.filter(i=>reviewReason(d,i)==='正式评审候选'),preselect=d.review<0?candidate:[d.review].filter(i=>candidate.includes(i)),lines=[
  `${name(l)} · ${l<0?'请预选主导':l===a?'当前主导':'仅预选，未切换原聊天'}　${execs(d).length?deadline(d,true):''}`,
  ...kinds.slice(0,3).map((x,j)=>`${x}　${d.old===3||d.old===1?'原工具负责':d.old===2?'仅补缺 · 原工具明确未发才补':w<0?'主导独做':name(w)+' · '+modelShort(d,w,j)+' · '+(execs(d).length?'按优先顺序':'智能分配')}`),
  `正式评审 · ${d.old===3?'原工具负责':preselect.length?preselect.map(name).join('、')+'，本单仍须核主导、作者及费用':'暂无合格人选，指定评审时暂停该项'}`];
@@ -2183,21 +2183,93 @@ window.beaverUseChannel=async id=>{
  cache.extras.online=[...new Set(rows.filter(x=>x.enabled).map(x=>x.kind))];
  closePop();
  change('渠道草稿 · '+c.name,d=>{
-  const old=d.catalog[i]; d.catalog[i]=list;
+  const old=d.catalog[i],book=ensurePosts(d),kept=book.sources[i]===id?book.rows[i]:{};
+  book.sources[i]=id;
+  book.rows[i]=Object.fromEntries(list.map(m=>[m,Object.hasOwn(kept,m)?kept[m]:[false,false,false,false,false]]));
+  d.catalog[i]=list;
   d.model[i]=d.model[i].map(r=>{const idx=list.indexOf(old[r[0]]);return idx<0?[0,0]:[idx,...r.slice(1)]});
-  d.enabled[i]=true;d.roles[i][1]=true;
-  if(!d.order.includes(i))d.order.push(i)
+  d.enabled[i]=true;updateSummary(d,i);expandedModels.add(i)
  });
- go(1); toast('已写入帮手草稿。核对型号、档位和顺序，采用后再登记原聊天。')
+ go(2); toast('已写入草稿。请按型号选择岗位，再到分工配置验证并采用。')
 };
+const expandedModels=new Set();
+function legacyModelRows(d,i){
+ const slots=d.model[i], names=d.catalog[i];
+ return Object.fromEntries(names.map((m,j)=>{
+   const lead=!!d.roles[i][0]&&slots[0][0]===j;
+   const work=!!d.roles[i][1]&&slots.slice(0,3).some(v=>v[0]===j);
+   const review=!!d.roles[i][2]&&slots[3][0]===j;
+   return [m,[lead||work||review,lead,work,review,false]];
+ }));
+}
+function ensurePosts(d){
+ if(!d.modelRoles)d.modelRoles={version:1,sources:localKinds.map(()=>''),rows:localKinds.map((_,i)=>legacyModelRows(d,i))};
+ return d.modelRoles;
+}
+function updateSummary(d,i){
+ const rows=Object.values(d.modelRoles.rows[i]);
+ d.roles[i]=[1,2,3].map(k=>rows.some(r=>r[0]&&r[k]));
+ if(!d.roles[i][1]){d.order=d.order.filter(k=>k!==i);d.previous=d.previous.filter(k=>k!==i)}
+}
+function changePost(i,j,k){
+ if(cache?.modelRoleVersion!==1){toast('请更新配套核心后再改分工');return}
+ const m=s.d.catalog[i][j];
+ change(m+' · '+['启用','主导','执行','评审','Bot'][k],d=>{
+   const book=ensurePosts(d),r=book.rows[i][m];
+   r[k]=!r[k];
+   if(!r[k]&&(k===0||k===2)&&d.model[i].slice(0,3).some(slot=>slot[0]===j)){
+     d.order=d.order.filter(a=>a!==i);d.previous=d.previous.filter(a=>a!==i);
+   }
+   updateSummary(d,i);
+ });
+}
+function toggleModels(i){
+ if(expandedModels.has(i))expandedModels.delete(i);else expandedModels.add(i);
+ render();
+}
+function modelDrawer(i){
+ const d=s.d, names=d.catalog[i];
+ if(!names.length)return '<div class="soft">未取得型号</div>';
+ if(names.length>1&&!expandedModels.has(i))return '';
+ const items=d.modelRoles?.rows[i]||legacyModelRows(d,i);
+ const labels=['启用','主导','执行','评审','Bot'];
+ const wrap='display:grid;grid-template-columns:minmax(145px,1fr) repeat(5,48px);gap:6px;align-items:center;padding:9px 5px';
+ const cells=names.map((m,j)=>{
+   const r=items[m], jobs=d.model[i].map((a,k)=>a[0]===j?kinds[k]+' · '+(a[2]||levels[a[1]]):'').filter(Boolean);
+   const notes=[];
+   if(!r[0])notes.push('型号已停用');
+   else if(!r.slice(1).some(Boolean))notes.push('未选岗位');
+   else {
+     if(r[1])notes.push('主导须核原聊天');
+     if(r[2])notes.push(d.modelRoles?.sources[i]?'执行仅文字':'执行须核连接');
+     if(r[3])notes.push(d.audits[i]===1?'仅轻审':'评审须核家族');
+     if(r[4])notes.push('讨论按本窗选择');
+   }
+   return '<div data-model-row style="'+wrap+';border-top:1px solid var(--line)"><div style="overflow-wrap:anywhere"><b>'+esc(m)+'</b><small class="block">'+esc(notes.join(' · '))+'</small><small class="block">'+esc(jobs.join('　'))+'</small></div>'+
+     labels.map((v,k)=>'<label style="text-align:center"><input type="checkbox" aria-label="'+esc(m+' '+v)+'" '+(r[k]?'checked ':'')+(cache?.modelRoleVersion===1?'':'disabled ')+'onchange="changePost('+i+','+j+','+k+')"></label>').join('')+'</div>';
+ }).join('');
+ return '<div class="soft" style="margin:0 0 10px">'+(names.length>5?'<input type="search" placeholder="搜索型号" oninput="filterModels(this)">':'')+'<div style="'+wrap+'"><b>型号与岗位</b>'+labels.map(v=>'<small style="text-align:center">'+v+'</small>').join('')+'</div>'+cells+'<small>岗位可兼任，保存草稿后须验证并采用。切换来源需重新登记。</small></div>';
+}
+function filterModels(input){
+ for(const el of input.parentElement.querySelectorAll('[data-model-row]'))
+   el.style.display=el.querySelector('b').textContent.toLowerCase().includes(input.value.toLowerCase())?'grid':'none';
+}
+
+function detectedDesktop(){
+ const app=cache?.extras?.desktop;
+ if(!app)return '';
+ const detail=app.detected ? '已找到桌面程序'+(app.version==='unknown'?'':' · '+esc(app.version)) : '发现多个安装位置，请核对使用的版本';
+ return '<div class="soft"><b>WorkBuddy</b>　'+detail+'<br><small>尚未验证本机可用型号、原聊天和发送权限。未沿用 CodeBuddy 的授权。</small></div>';
+}
 function members(){
  let d=s.d,ids=memberIDs(d),n=ids.length,on=ids.filter(i=>d.enabled[i]).length;
  return `<div class="stack"><section class="card roster"><div class="spread"><h1>成员管理 ${badge(n,'warn')}</h1><div class="actions">${btn('＋ 添加成员','openAdd()','primary')}${btn(icon('refresh')+'重检','rescan()')}${btn('✧ 恢复推荐','restoreChoices()')}${undoBtn()}</div></div>
  <div class="spread"><small>当前主导 · ${name(lead(s.active))}　关闭后移出常用名单和优先顺序，保留岗位和型号。</small><small>版本 r${s.version}</small></div>
  <div class="switchrow spread"><div class="row"><b>☷　成员开关</b>${badge('已开 '+on,'ok')}${badge('已关 '+(n-on))}${badge('已找到 '+(cache?.available?.length||0),cache?.available?.length?'ok':'neutral')}<small>展开可统一开关成员、调整预设</small></div>${btn(s.switches?'收起 ⌃':'展开 ﹀','s.switches=!s.switches;render()')}</div>
+ ${detectedDesktop()}
  ${linksCard()}
  ${s.switches?`<div class="switchgrid">${ids.map(i=>`<div class="spread"><b>${esc(name(i))}</b>${badge(d.enabled[i]?"已开启":"保留预设",d.enabled[i]?"ok":"neutral")}${hasAvail(i)?"":badge("未找到","warn")}${btn("换模型","editModel("+i+")")}${switchBtn(i)}</div>`).join('')||'还没有成员'}</div>`:''}
- <div class="rgrid rhead">${['成员 / 状态与型号','额度','主导','执行','评审','开关','操作'].map(x=>`<b>${x}</b>`).join('')}</div>
+ <div class="rgrid rhead">${['成员 / 状态与型号','额度','','岗位','','开关','操作'].map(x=>`<b>${x}</b>`).join('')}</div>
  ${ids.filter(i=>d.enabled[i]).map(memberRow).join('')||(n?'<div class="emptyline">暂无已开启成员，预设已保留。'+btn('展开成员开关','showSwitches()')+'</div>':'')||'<p class="gap">还没有成员，点「添加成员」查看本机客户端入口。</p>'}
  <div class="spread fine"><small>点额度看明细。点「换模型」可为四类任务分别设置型号和思考档。</small>${hasDraft()?btn('去分工配置采用 →','go(1)','link'):'<small>只影响以后的新任务</small>'}</div></section>${historyCard()}<section class="card"><h3>本机工具与型号</h3><p class="sub">工具入口与型号预设分开显示。型号可自行填写，登录、用量和原聊天能力尚未验证。</p>${ids.map(i=>'<div class="line spread"><span><b>'+esc(name(i))+'</b> '+badge(hasAvail(i)?'已找到':'未找到',hasAvail(i)?'ok':'neutral')+'</span><small>'+esc(localKinds[i])+' · 预设 '+d.catalog[i].length+' 个型号</small></div>').join('')}<p class="sub">手填型号与自定义思考档仅保留为本地预设。</p></section></div>`
 }
@@ -2217,14 +2289,14 @@ function memberRow(i){
  let summary=i===1?`日常 ${model(0)} / 重活 ${model(1)} / 杂活 ${model(2)} / 评审 ${model(3)}`:i===2?`日常 ${model(0)} / 评审 ${model(3)}`:`${model(0)}（${esc(mx[0][2]||levels[mx[0][1]])}）`;
  return `<div class="rgrid person"><div class="identity">${mark(i)}<div><div class="badges"><strong>${esc(x)}</strong>${labels.join('')}</div><small>${summary}</small><small class="sour">${esc(note(i,d))}</small></div></div>
  <button class="quota" aria-expanded="${!!s.expanded[i]}" onclick="s.expanded[${i}]=!s.expanded[${i}];render()"><b>${q[0]}</b><small>${q[1]}</small><small class="sour">${s.expanded[i]?'收起明细':'＋其余 2 项 · 展开'}</small><span>${s.expanded[i]?'⌃':'⌄'}</span></button>
- ${roles.map((r,k)=>`<label class="post"><input type="checkbox" aria-label="${esc(x)} ${r}" ${d.roles[i][k]?'checked':''} ${lead(s.active)===i&&k===0?'disabled title="请先切换主导"':''} onchange="togglePost(${i},${k})"><small>${r}</small></label>`).join('')}
- ${switchBtn(i)}${btn('换模型'+icon('tune'),`editModel(${i})`,'editmodel')}</div>${s.expanded[i]?`<div class="soft two">${q.slice(2).map(v=>`<div>${v}</div>`).join('')}<small>本机会员和登记接口分开计算，不查询账单。</small><div class="actions">${i===1?btn('查询本机余量','askQuota()')+btn('设置会员到期日','expiry()'):''}${btn('重读本地记录','refreshData()')}</div></div>`:''}`
+ <button style="grid-column:span 3" onclick="toggleModels(${i})" aria-expanded="${expandedModels.has(i)||d.catalog[i].length===1}">${d.catalog[i].length} 个型号 ${d.catalog[i].length===1?'':expandedModels.has(i)?'⌃':'⌄'}</button>
+ ${switchBtn(i)}${btn('换模型'+icon('tune'),`editModel(${i})`,'editmodel')}</div>${modelDrawer(i)}${s.expanded[i]?`<div class="soft two">${q.slice(2).map(v=>`<div>${v}</div>`).join('')}<small>本机会员和登记接口分开计算，不查询账单。</small><div class="actions">${i===1?btn('查询本机余量','askQuota()')+btn('设置会员到期日','expiry()'):''}${btn('重读本地记录','refreshData()')}</div></div>`:''}`
 }
 function expiry(){modal('<h2>会员到期日</h2><p>仅记录日期，和周额度刷新分开。</p><input maxlength="10" id="expiry" type="text" placeholder="年-月-日" value="'+esc(s.expiry||'')+'"><footer>'+btn('取消','closePop()')+btn('保存日期','setExpiry()','primary')+'</footer>')}
 function setExpiry(){let v=$('expiry').value.trim();if(v&&(!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(v)||isNaN(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v)){toast('请填写有效日期，例如 2027-05-20');return}mutate('expiry',{date:v},'已保存本地到期日')}
-function togglePost(i,k){change(name(i)+' · '+roles[k]+(s.d.roles[i][k]?'取消':'勾选'),d=>d.roles[i][k]=!d.roles[i][k])}
+
 function toggleMember(i){if(i===lead(s.active))return;change((s.d.enabled[i]?'关闭 ':'开启 ')+name(i),d=>d.enabled[i]=!d.enabled[i])}
-function restoreChoices(){modal(`<h2>恢复推荐岗位</h2><p>只恢复选中岗位的勾选，不改开关、来源和型号。当前主导保持不变。</p>${roles.map((r,k)=>`<label><input id="post${k}" type="checkbox">${r}</label>`).join('')}<footer>${btn('取消','closePop()')}${btn('恢复所选岗位','restorePosts()','primary')}</footer>`)}
+function restoreChoices(){if(s.d.modelRoles){toast('逐型号分工已开启，请展开型号分别调整');return}modal(`<h2>恢复推荐岗位</h2><p>只恢复选中岗位的勾选，不改开关、来源和型号。当前主导保持不变。</p>${roles.map((r,k)=>`<label><input id="post${k}" type="checkbox">${r}</label>`).join('')}<footer>${btn('取消','closePop()')}${btn('恢复所选岗位','restorePosts()','primary')}</footer>`)}
 
 const pqDays = [0, 1, 3, 7];
 const pqTermOrder = [1, 2, 3, 0];
@@ -2357,14 +2429,14 @@ function pqNormal(d, l, prev) {
  }
  const items = order.map((i, n) => {
   const badges = [];
-  if (i === l) badges.push(badge('当前预选主导 · 本单跳过', 'warn'));
+  if (!distinctPost(d,i,1)) badges.push(badge('当前预选主导 · 本单跳过', 'warn'));
   if (!hasAvail(i)) badges.push(badge('未找到入口', 'warn'));
   if (!isOn(d, i, 1)) badges.push(badge('已停用', 'neutral'));
   const src = pqSource(d, i);
-  const cls = i === l ? ' pq-skip' : (!hasAvail(i) ? ' pq-disabled' : '');
+  const cls = !distinctPost(d,i,1) ? ' pq-skip' : (!hasAvail(i) ? ' pq-disabled' : '');
   return `<li class="pq-item spread${cls}"><div class="pq-who"><span class="pq-num">${n + 1}</span><div class="pq-txt"><b>${pqEsc(name(i))}</b>${src ? `<small class="sub">${src}</small>` : ''}</div></div>${badges.length ? `<div class="pq-tags">${badges.join('')}</div>` : ''}</li>`;
  }).join('');
- const onlyLead = order.length > 0 && order.every(i => i === l)
+ const onlyLead = order.length > 0 && order.every(i => !distinctPost(d,i,1))
   ? `<small class="sub pq-lead-tip">当前优先列表仅含预选主导，本单将跳过并由其他可用成员补位。</small>`
   : '';
  return `${pqTermLine(d)}<ol class="pq-list">${items}</ol>${onlyLead}${pqPrevBar(prev, false)}`;
@@ -2393,7 +2465,7 @@ function pqEditor(d, l, prev) {
   const src = pqSource(d, i);
   const tags = [];
   if (!hasAvail(i)) tags.push(badge('未找到入口', 'warn'));
-  if (i === l) tags.push(badge('主导跳过', 'neutral'));
+  if (!distinctPost(d,i,1)) tags.push(badge('主导跳过', 'neutral'));
   if (checked) tags.push(`<span class="pill pq-rank">第 ${idx + 1} 位</span>`);
   const cls = `pq-opt${banned ? ' pq-disabled' : ''}${checked ? ' pq-checked' : ''}`;
   return `<label class="${cls}"><input type="checkbox" ${checked ? 'checked' : ''} ${banned ? 'disabled' : ''} onchange="pqToggle(${i})"><div class="pq-txt"><b>${pqEsc(name(i))}</b>${src ? `<small class="sub">${src}</small>` : ''}</div>${tags.length ? `<div class="pq-tags">${tags.join('')}</div>` : ''}</label>`;
@@ -2401,7 +2473,7 @@ function pqEditor(d, l, prev) {
 
  const rightList = q.length ? q.map((i, n) => {
   const hints = [];
-  if (i === l) hints.push('主导跳过');
+  if (!distinctPost(d,i,1)) hints.push('主导跳过');
   if (!hasAvail(i)) hints.push('未找到入口');
   const upCls = 'pq-btn pq-step' + (n === 0 ? ' pq-off' : '');
   const dnCls = 'pq-btn pq-step' + (n === q.length - 1 ? ' pq-off' : '');
@@ -2415,7 +2487,7 @@ function pqEditor(d, l, prev) {
  return `<div class="pq-term-box stack"><div class="spread pq-term-head"><b>生效期限</b><small class="sub">${pqEsc(pqEditTermHint(d, q, ed))}</small></div><div class="pq-terms gap">${termBtns.join('')}</div></div>
  <div class="two pq-grid"><div class="soft stack pq-pane"><div class="spread pq-pane-head"><b>勾选执行成员</b><small class="sub">可选 ${allowed} / ${members.length}</small></div><div class="pq-pane-body stack">${leftList}</div></div><div class="soft stack pq-pane"><div class="spread pq-pane-head"><b>已选优先顺序</b><small class="sub">${q.length ? '已选 ' + q.length + ' 位' : '智能默认'}</small></div><div class="pq-pane-body stack">${rightList}</div></div></div>
  ${noteHtml}${showPrev ? pqPrevBar(prev, true) : ''}
- <div class="pq-foot spread"><small class="sub">本人主导时本单跳过；保存先写入草稿，采用后生效。</small><div class="actions pq-foot-acts">${btn('恢复智能分配', 'pqClear()', 'link')}${btn('取消', 'pqCancel()')}${btn('保存优先顺序', 'pqSave()', 'primary')}</div></div>`;
+ <div class="pq-foot spread"><small class="sub">跳过本单主导型号。保存先写入草稿，采用后生效。</small><div class="actions pq-foot-acts">${btn('恢复智能分配', 'pqClear()', 'link')}${btn('取消', 'pqCancel()')}${btn('保存优先顺序', 'pqSave()', 'primary')}</div></div>`;
 }
 
 function priorityCard(d) {
@@ -2607,7 +2679,7 @@ function modelPanel(){
  <small id="model-warn" class="sour block gap"${warn?'':' hidden'}>${esc(warn)}</small></div>
  <div class="model-box"><b>手填原始型号</b>　<small>添加到候选后，四项任务均可选用</small>
  <div class="row gap"><input id="raw" type="text" class="grow" maxlength="160" value="${esc(raw)}" oninput="edit.raw=this.value;$('insert').disabled=!this.value.trim()" onkeydown="if(event.key==='Enter'&&!event.isComposing){event.preventDefault();insertModel()}" placeholder="输入原始型号名，例如 deepseek-reasoner"><button type="button" id="insert" onclick="insertModel()" ${!raw.trim()?'disabled':''}>添加到候选</button></div>${tagBar}${note?`<small class="model-note block">${esc(note)}</small>`:''}</div></div>
- <footer>${removeBtn}<small class="grow">取消会放弃本次改动，保存后需采用，可撤销</small>${btn('取消','closePop()')}${btn('保存选择','saveModel()','primary')}</footer>`,'models');
+ <footer>${removeBtn}<small class="grow">暂存只保留在当前窗口，存入草稿后仍需采用</small>${btn('取消','closePop()')}${btn('暂存选择','saveModel()')}${btn('保存到草稿','saveModel(true)','primary')}</footer>`,'models');
 }
 function removeModel(idx){
  if(!edit||idx<0||idx>=edit.options.length)return;
@@ -2834,8 +2906,17 @@ function memberIDs() {
 }
 function clearPeek() {}
 
+function distinctPost(a,i,role) {
+  if(i !== lead(a)) return true;
+  const rows=a.modelRoles?.rows?.[i];
+  if(!rows) return false;
+  const daily=a.catalog[i][a.model[i][0][0]];
+  const heads=Object.keys(rows).filter(m=>rows[m][0] && rows[m][1]);
+  const current=heads.includes(daily)?daily:heads.length===1?heads[0]:null;
+  return !!current && Object.keys(rows).some(m=>rows[m][0] && rows[m][role+1] && m.split('/').pop()!==current.split('/').pop());
+}
 function ordinary(a) {
-  return roster(a, 1).filter(i => i !== lead(a));
+  return roster(a, 1).filter(i => distinctPost(a,i,1));
 }
 function sync(a) {
   let l = lead(a);
@@ -2849,7 +2930,7 @@ function sync(a) {
   if (!a.order.length) { a.term = 0; a.until = 0; }
   a.r[1] = execs(a)[0] ?? ordinary(a)[0] ?? -1;
   if (!isOn(a, a.review, 2)) a.review = -1;
-  a.r[2] = a.review >= 0 ? a.review : roster(a, 2).find(i => i !== lead(a) && a.audits[i] !== 1) ?? -1;
+  a.r[2] = a.review >= 0 ? a.review : roster(a, 2).find(i => distinctPost(a,i,2) && a.audits[i] !== 1) ?? -1;
 }
 function team() {
   const d = {
@@ -2888,6 +2969,7 @@ function serializeTeam(t) {
     flags: [...t.flags],
     enabled: [...t.enabled],
     roles: t.roles.map(x => [...x]),
+    ...(t.modelRoles ? {modelRoles:copy(t.modelRoles)} : {}),
     audits: [...t.audits],
     catalog: t.catalog.map(x => [...x]),
     model: t.model.map(slots => slots.map(row => {
@@ -3055,6 +3137,12 @@ async function mutate(op, opt = {}, message = '') {
   busy = true;
   try {
     const data = await rpc(op, { ...opt, rev: cache.rev, seq: cache.seq });
+    if (op === 'draft') {
+      const stored = await rpc('state', {});
+      if (!stored.draft || stored.seq !== data.seq || stored.rev !== data.rev ||
+          JSON.stringify(serializeTeam(inflate(stored.draft))) !== JSON.stringify(opt.team))
+        throw Error('暂时无法核对草稿，请保留当前选择并重试');
+    }
     closePop();
     load(data, op);
     if (message) toast(message);
@@ -3107,7 +3195,7 @@ function insertModel() {
   edit.note = '';
   modelPanel();
 }
-function saveModel() {
+function saveModel(persist = false) {
   if (!edit) return;
   dismissPicker();
   const { i, m, options, audit } = edit;
@@ -3127,17 +3215,23 @@ function saveModel() {
   });
   const cats = [...options];
   closePop();
-  change(name(i) + ' · 保存四类任务预设', d => {
+  change(name(i) + ' · 暂存四类任务预设', d => {
     d.model[i] = next;
+    if (d.modelRoles) {
+      const old=d.modelRoles.rows[i];
+      d.modelRoles.rows[i]=Object.fromEntries(cats.map(m=>[m,Object.hasOwn(old,m)?old[m]:[false,false,false,false,false]]));
+      updateSummary(d,i);
+    }
     d.catalog[i] = cats;
     d.audits[i] = audit;
   });
-  toast('模型选择已存入分工草稿，需采用后生效，旧任务不变');
+  if (persist) return saveDraft();
+  toast('选择仅暂存在当前窗口，退出前请保存到草稿');
 }
 
 function reviewReason(d, i) {
   if (!d.enabled[i]) return '已停用';
-  if (i === lead(d)) return '回避主导';
+  if (!distinctPost(d,i,2)) return '回避主导型号';
   if (d.audits[i] === 1) return '仅轻审';
   if (!hasAvail(i)) return '未找到入口';
   return '正式评审候选';
@@ -3154,7 +3248,7 @@ function confirmSwitch() {
     toast(`未检测到 ${name(l)} 的本机入口，请先重检或改选`);
     return;
   }
-  if (l === s.active.review) {
+  if (l === s.active.review && !distinctPost({...s.active,r:[l,...s.active.r.slice(1)]},l,2)) {
     toast('与生效的固定评审冲突，请调整后再采用');
     return;
   }
@@ -3168,7 +3262,7 @@ async function switchOnly() {
     toast('当前候选未在生效分工中启用主导岗位');
     return false;
   }
-  if (l === s.active.review) {
+  if (l === s.active.review && !distinctPost({...s.active,r:[l,...s.active.r.slice(1)]},l,2)) {
     closePop();
     toast('与生效的固定评审冲突，请调整后再采用');
     return false;
@@ -3239,7 +3333,7 @@ async function switchOnly() {
 
 function saveDraft() {
   if (s.pq) { toast('请先保存或取消正在编辑的优先顺序'); return Promise.resolve(false); }
-  return mutate('draft', { team: serializeTeam(s.d) }, '已保存到隔离数据库，当前分工未变');
+  return mutate('draft', { team: serializeTeam(s.d) }, '已保存到草稿，采用后生效');
 }
 function applyTeam() {
   if (s.pq) { toast('请先保存或取消正在编辑的优先顺序'); return Promise.resolve(false); }
@@ -3273,7 +3367,7 @@ async function refreshData(force = false) {
 async function rescan() {
   if (busy) return;
   const d = await rpc('state');
-  if (cache) cache.available = d.available;
+  if (cache) { cache.available = d.available; cache.extras = d.extras; }
   render();
   toast('已重检，发现 ' + d.available.length + ' 个本机入口，手选保持不变');
 }
@@ -3418,7 +3512,7 @@ function render() {
   const views = [overview, setup, members, tasksPage, rulesPage, botPage];
   const view = views[s.page] || overview;
   const banner = s.paused ? '已暂停新单，仍可登记在途回件。' : '';
-  $('app').innerHTML = `<header><div class="row logo">${pic(4, '')}河狸工坊</div><nav class="tabs">${names.map((x, i) => btn(x + navBadge(i), `go(${i})`, s.page === i ? 'active' : '')).join('')}</nav><div class="headTools"><small>本机 · ${esc(cache?.updated || '')}</small>${btn(icon('refresh') + '刷新', 'refreshData()')}<button aria-label="收起主窗" title="收起主窗" class="bare" onclick="hide()">⌃</button></div></header><main>${banner ? `<div class="strip warn spread title">${banner}${btn('恢复新单', 'pause()')}</div>` : ''}${view()}</main>`;
+  $('app').innerHTML = `<header><div class="row logo">${pic(4, '')}河狸工坊<small style="font-size:12px;letter-spacing:0">0.1.18</small></div><nav class="tabs">${names.map((x, i) => btn(x + navBadge(i), `go(${i})`, s.page === i ? 'active' : '')).join('')}</nav><div class="headTools"><small>本机 · ${esc(cache?.updated || '')}</small>${btn(icon('refresh') + '刷新', 'refreshData()')}<button aria-label="收起主窗" title="收起主窗" class="bare" onclick="hide()">⌃</button></div></header><main>${banner ? `<div class="strip warn spread title">${banner}${btn('恢复新单', 'pause()')}</div>` : ''}${view()}</main>`;
 }
 
 function pause() {
@@ -3549,15 +3643,16 @@ window.nativeSmoke = async function () {
   await ready;
   let before = await rpc('state');
   if (before.groups.length !== 7) throw Error('规则缺失');
-  if (before.available.length) {
-    go(0);
-    if (!s.active && !s.saved) recommend();
-    if (!s.active) {
-      if (!(await saveDraft())) throw Error('草稿保存失败');
-      if (!(await applyTeam())) throw Error('首配采用失败');
-    }
-    if (!(await rpc('state')).active) throw Error('重读分工失败');
-  }
+  // Check draft persistence without activating a team or granting permissions.
+  go(0);
+  if (before.active) throw Error('隔离自检不应存在已采用分工');
+  if (!s.saved && before.available.length) recommend();
+  const expected = serializeTeam(s.d);
+  if (!(await saveDraft())) throw Error('草稿保存失败');
+  const saved = await rpc('state');
+  if (!saved.draft || !sameTeam(expected, saved.draft) || saved.seq !== before.seq + 1)
+    throw Error('重读草稿失败');
+  if (saved.active || saved.jobs.length !== before.jobs.length) throw Error('离线自检意外启用或派单');
   before = await rpc('state');
   go(2);
   editModel(0);
@@ -4476,7 +4571,7 @@ async function onboard() {
       + '<label class="ob-opt' + (d.manual ? ' is-sel' : '') + '"><input type="checkbox" id="ob-manual"' + (d.manual ? ' checked' : '') + dis
       + ' onchange="onboard._(\'set\',\'manual\',this.checked,1)">'
       + '<span class="ob-opt-txt"><span><b>强制本人确认</b> ' + tagHtml(d.manual ? '当前：是' : '当前：否', d.manual ? 'ok' : 'warn') + '</span>'
-      + '<span class="ob-hint">默认是；开启后关键执行动作必须由你本人再次确认。</span></span></label>'
+      + '<span class="ob-hint">开启后，主导核对合格稿并在原单留依据，最后由你确认。不会自动通过。</span></span></label>'
       + '</div>'
 
       + '<div class="ob-sec"><div class="ob-sec-hd"><h3>本次自动化上限（只读）</h3></div>' + renderFlags(data.flags.map((v,i) => v && !(i === 5 && d.manual))) + '</div>'
@@ -6122,7 +6217,7 @@ dialog.ex-dlg>[role=status]{flex:none;margin:6px 12px 10px}
     const project = String(f.project ?? '').trim();
     if (!project) return { error: '请填写项目绝对路径', focusId: 'ex-h-project' };
     if (CTRL_RE.test(project) || !ABS_PATH_RE.test(project)) {
-      return { error: '项目路径须为有效绝对路径（如 /Users/name/proj 或 D:\\proj）', focusId: 'ex-h-project' };
+      return { error: '项目路径须为有效绝对路径（如 ~/项目对应的完整路径或 D:\\proj）', focusId: 'ex-h-project' };
     }
     const m = validateModelId(f.model, '模型名称');
     if (m.error) return { error: m.error, focusId: 'ex-h-model' };
@@ -7229,4 +7324,104 @@ dialog.ex-dlg>[role=status]{flex:none;margin:6px 12px 10px}
 })();
 </script>
 
+
+<script>
+(()=>{
+ const seen=new WeakMap();
+ const css=document.createElement('style');
+ css.textContent='@media (forced-colors:none){html,body,body *{scrollbar-width:none!important}::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}nav[data-soft-scroll]{mask-image:linear-gradient(transparent,#000 var(--up,0px),#000 calc(100% - var(--down,0px)),transparent)}}.v3-position{position:fixed;pointer-events:none;z-index:2147483645;width:3px;top:0;border-radius:6px;background:var(--beaver-mark,rgba(127,83,48,.57));opacity:0;transition:opacity .24s ease}.v3-position.on{opacity:1;transition-duration:.07s}@media(prefers-reduced-motion:reduce){.v3-position{transition:none}}@media(forced-colors:active){.v3-position{display:none}}';
+ document.head.append(css);
+ function paint(el,active){
+  if(!el||!el.isConnected)return;
+  const root=el===document.scrollingElement;
+  const r=root?{top:0,left:0,right:innerWidth,bottom:innerHeight}:el.getBoundingClientRect();
+  const h=root?innerHeight:el.clientHeight,max=el.scrollHeight-h,y=Math.max(0,Math.min(max,el.scrollTop)),box=el.closest('dialog:modal');
+  if(el.matches('nav')){el.setAttribute('data-soft-scroll','');el.style.setProperty('--up',y>2?'13px':'0px');el.style.setProperty('--down',max-y>2?'16px':'0px')}
+  if(!active||max<=1||h<30)return;
+  let state=seen.get(el);
+  if(!state||!state.bar.isConnected){
+   const bar=document.createElement('i');bar.className='v3-position';bar.setAttribute('aria-hidden','true');
+   (box||document.body).append(bar);state={bar};seen.set(el,state);void bar.offsetWidth
+  }
+  const {bar}=state,head=root?Math.max(0,document.querySelector('#app>header')?.getBoundingClientRect().bottom||0):0;
+  const track=h-12-head,len=Math.min(track,Math.max(24,track*h/el.scrollHeight));
+  Object.assign(bar.style,{left:(r.right-7)+'px',height:len+'px',transform:'translateY('+(r.top+6+head+(track-len)*y/max)+'px)'});
+  bar.classList.add('on');clearTimeout(state.hide);clearTimeout(state.drop);
+  state.hide=setTimeout(()=>{bar.classList.remove('on');state.drop=setTimeout(()=>bar.remove(),260)},570);
+ }
+ document.addEventListener('scroll',e=>paint(e.target===document?document.scrollingElement:e.target,true),{passive:true,capture:true});
+ function nav(){for(const n of document.querySelectorAll('nav')){if(n.scrollHeight>n.clientHeight){if(!n.hasAttribute('tabindex'))n.tabIndex=0;paint(n,false)}}}
+ addEventListener('resize',nav);addEventListener('load',nav);requestAnimationFrame(nav);
+})();
+
+(()=>{
+const doc=document,q=s=>doc.querySelector(s),opened=true,book=!!q('#course');let large=false;
+doc.body.classList.add(book?'v3diary':'v3work');
+const style=doc.createElement('style');style.textContent="/* Lucian UX/UI Prompt #437 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#437 */\n/* Lucian UX/UI Prompt #076 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#076 */\nbody.v3diary.v3win{--right:169px;--high:46px}\nbody.v3diary.v3win header{padding-left:9px;gap:5px}\nbody.v3diary.v3win #pin{margin-left:0;margin-right:8px;min-width:55px}\nbody.v3diary.v3win #swap{margin-left:auto}\nbody.v3win #winbox{height:46px;right:7px;gap:6px;align-items:center;isolation:isolate;user-select:none}\nbody.v3win #winbox button{appearance:none;position:relative;display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:11px;color:#493720;touch-action:manipulation;transform:none;outline-offset:0;background:transparent;transition:color .15s;cursor:default}\nbody.v3win #winbox button::before{content:\"\";position:absolute;inset:4px 1px;border-radius:10px;box-shadow:inset 0 0 0 1px #79582122,0 1px 1px #54370f0a;background:#fffdf6;transition:background-color .15s,box-shadow .15s;z-index:-1;pointer-events:none}\nbody.v3win #winbox button svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .13s;pointer-events:none}\nbody.v3win #winbox button:is(:hover,:focus-visible)::before{background:#ffe3a0;box-shadow:inset 0 0 0 1px #c38a2a55}\nbody.v3win #winbox button:active svg{transform:scale(.87)}\nbody.v3win #winbox button:focus-visible{outline:2px solid #955720;outline-offset:-2px}\nbody.v3win #winbox [data-window=close]{margin-left:8px;color:#ad3f32}\nbody.v3win #winbox [data-window=close]::before{background:#fbe0d6;box-shadow:inset 0 0 0 1px #a0402929}\nbody.v3win #winbox [data-window=close]:is(:hover,:focus-visible){color:#fff}\nbody.v3win #winbox [data-window=close]:is(:hover,:focus-visible)::before{background:#bf4336;box-shadow:none}\nbody.v3win #winbox [data-window=close]:active::before{background:#9d3127}\n#capTip{position:absolute;z-index:90;top:49px;left:0;opacity:0;pointer-events:none;transform:translateY(-3px);transition:opacity .13s,transform .16s;box-shadow:0 5px 14px #412d1c1c;background:#3d3125;padding:6px 11px;border-radius:8px;color:white;font-size:12px;font-weight:550;white-space:nowrap}\n#capTip::before{content:\"\";position:absolute;background:inherit;top:-3px;left:var(--arrow);width:8px;height:8px;border-radius:2px;transform:translateX(-50%) rotate(45deg)}\n#capTip.show{opacity:1;transform:translateY(0)}\n#capTip.glide{transition:opacity .12s,transform .15s,left .19s cubic-bezier(.25,.8,.25,1)}\n@media(min-width:651px){body.v3diary.v3win #swap+#pin{margin-left:4px}}\n@media(max-width:370px){body.v3diary.v3win header{padding-left:8px;gap:3px}body.v3diary.v3win #pin{min-width:40px;margin-right:1px}body.v3diary.v3win #pin .pinDot{display:none}}\n@media(max-width:322px){body.v3diary.v3win header img{display:none}body.v3diary.v3win #pin{font-size:11px}}\n@media(prefers-reduced-motion:reduce){#capTip,#winbox button::before,#winbox button svg{transition:none!important}}\n\nbody.v3work.v3win{--right:169px}\nbody.v3work.v3win #winbox{height:54px}\nbody.v3work.v3win #capTip{top:54px}\nbody.v3work.v3win #app>header .headTools{padding-right:11px;position:relative}\nbody.v3work.v3win #app>header .headTools::after{content:'';width:1px;height:19px;background:#e5d9c3;position:absolute;right:-2px;top:50%;transform:translateY(-50%);pointer-events:none}\n@media(max-width:940px){body.v3work.v3win #winbox{height:46px}body.v3work.v3win #capTip{top:89px}body.v3work.v3win #capTip::before{display:none}}\n@media(max-width:650px){body.v3work.v3win #app .hero .manual{display:flex;flex-wrap:nowrap;justify-content:center}body.v3work.v3win #app .hero .manual button{white-space:nowrap;width:auto;min-width:0;padding:5px 11px}}\n@media(max-width:410px){\nbody.v3work.v3win #app>header .headTools>button:first-of-type{display:grid;place-items:center;font-size:0;width:32px;height:30px;padding:0}\nbody.v3work.v3win #app>header .headTools>button:first-of-type svg{width:15px;height:15px;margin:0}\nbody.v3work.v3win #app>header .headTools{padding-right:4px}\nbody.v3work.v3win #app>header .headTools::after{display:none}}\n@media(max-width:349px){body.v3work.v3win #app>header{gap:4px}body.v3work.v3win #app>header .logo{font-size:14px;gap:4px}body.v3work.v3win #app>header .logo img{width:23px}}\n\n#winbox{position:fixed;right:0;top:0;display:flex;z-index:9;-webkit-app-region:no-drag;app-region:no-drag}\n#capTip{position:fixed}\nbody.v3win dialog:has(#winbox){transform:none!important;max-height:min(85vh,calc(100dvh - 120px))}body.v3win #winbox button{border:0;margin:0;padding:0;box-shadow:none}\nbody.v3win #winbox button:hover{box-shadow:none}\nbody.v3win #winbox button[data-window=close]{margin-left:8px}\nbody.v3win #winbox button::before{z-index:0}\nbody.v3win #winbox button svg{position:relative}\nbody.v3win.v3work #app>header,body.v3win.v3diary>header{app-region:drag;-webkit-app-region:drag;user-select:none}\nbody.v3win header :is(button,a,nav,input,select,label,#tbar,.headTools){app-region:no-drag;-webkit-app-region:no-drag}\n.v3work #app>header{position:sticky;top:0;z-index:4;min-height:54px;gap:9px;flex-wrap:nowrap;padding:7px 14px 7px 84px;user-select:none;border-color:#7e5d3028}\n.v3work #app>header .logo{white-space:nowrap;flex:none;font-size:18px;gap:8px}\n.v3work #app>header .tabs{display:flex;flex-wrap:nowrap;gap:1px}\n.v3work #app>header .tabs button{padding:7px 8px}\n.v3work #app>header .headTools{margin-left:auto;flex:none}\n.v3win.v3work #app>header{padding-left:14px;padding-right:183px}\n.v3work #app .card:not(.hero){border-color:#87652d1a;box-shadow:0 2px 5px #67471806}\n.v3work #app .home .role{border-top-color:#6b492023}\n.v3work #app .home .task{border-color:#6b49201c}\n.v3work #app .hero{border-color:#d99f3b7d}\n.v3work #app .tabs button{transition:background .16s}\n@media(max-width:1100px){.v3work #app>header .headTools small{display:none}}\n@media(max-width:960px){.v3work #app>header{flex-wrap:wrap;row-gap:4px}.v3work #app>header .tabs{order:3;width:auto;flex-basis:100%;margin-left:-70px;justify-content:space-between}.v3work.v3win #app>header .tabs{margin:0 -169px 0 0}.v3work #app>header .tabs button{padding:6px 8px}.v3work #app>header .logo img{height:31px}.v3work #app>header .logo{min-height:32px}}\nbody.v3diary.v3win>header{padding:0 175px 0 10px;height:46px}\nbody.v3diary.v3win #swap{width:36px;min-width:36px;font-size:0;position:relative}\nbody.v3diary.v3win #swap::after{content:'⇄';font-size:17px}\nbody.v3diary.v3win #pin{width:53px;min-width:50px;margin:0;padding:2px}\n@media(max-width:407px){body.v3diary.v3win #swap{width:29px;min-width:29px}body.v3diary.v3win>header{gap:3px}body.v3diary.v3win #pin{min-width:44px;width:45px}body.v3diary.v3win #pin .pinDot{margin-right:3px}}\n@media(min-width:680px){body.v3diary.v3win #swap{font-size:12px;width:86px}body.v3diary.v3win #swap::after{display:none}}\n@media(prefers-reduced-motion:reduce){#capTip,#winbox button,#winbox button::before,#winbox button svg{transition:none!important}}\n";doc.head.append(style);
+const nativeWin=!!window.chrome?.webview;
+if(!nativeWin){
+ if(!book&&window.webkit?.messageHandlers?.beaver){
+  const update=()=>{
+   const head=q('#app>header');if(!head)return;
+   const area=[...head.querySelectorAll('button,nav,input,a,select')].map(el=>{const r=el.getBoundingClientRect();return [r.left,r.top,r.right,r.bottom]});
+   window.webkit.messageHandlers.beaver.postMessage(JSON.stringify({op:'native',action:'frame-layout',rects:area,height:head.offsetHeight}));
+  };
+  new MutationObserver(update).observe(q('#app'),{childList:true});addEventListener('resize',update);requestAnimationFrame(update);
+ }
+ return;
+}
+doc.body.classList.add('v3win');
+const box=doc.createElement('div');box.id='winbox';for(const key of ['min','max','close']){const b=doc.createElement('button');b.type='button';b.dataset.window=key;box.append(b)}doc.body.append(box);
+/* Lucian UX/UI Prompt #437 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#437 */
+/* Lucian UX/UI Prompt #076 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#076 */
+
+let resetTip=()=>{},redrawMax=()=>{},wasSmall=false,capDown=null;
+function installCaption(){
+ const box=q('#winbox'),keys=[...box.querySelectorAll('button')];
+ box.setAttribute('role','group');box.setAttribute('aria-label','窗口控制');
+ const tip=doc.createElement('div');tip.id='capTip';tip.setAttribute('role','tooltip');tip.setAttribute('aria-hidden','true');doc.body.append(tip);
+ const glyphs={min:'<path d="M5 12H19"/>',max:'<rect x="5" y="5" width="14" height="14" rx="2"/>',restore:'<path d="M9 8V6Q9 4 11 4H18Q20 4 20 6V13Q20 15 18 15H16"/><rect x="4" y="8" width="12" height="12" rx="2"/>',close:'<path d="M5.5 5.5L18.5 18.5M18.5 5.5L5.5 18.5"/>'};
+ function draw(b,key,label){b.setAttribute('aria-label',label);b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+glyphs[key]+'</svg>'}
+ redrawMax=()=>draw(keys[1],large?'restore':'max',large?'还原':'最大化');
+ draw(keys[0],'min','最小化');redrawMax();draw(keys[2],'close','关闭');
+ let openT,hideT,current;
+ function hide(){clearTimeout(openT);clearTimeout(hideT);tip.className='';tip.setAttribute('aria-hidden','true');current?.removeAttribute('aria-describedby');current=null}
+ resetTip=hide;
+ function want(b,focus){
+  clearTimeout(openT);clearTimeout(hideT);
+  function show(){openT=0;if(!b.isConnected||!opened)return;tip.textContent=b.getAttribute('aria-label');
+   const br=b.getBoundingClientRect(),cx=br.left+br.width/2,x=Math.max(7,Math.min(doc.documentElement.clientWidth-tip.offsetWidth-7,cx-tip.offsetWidth/2));
+   tip.style.left=x+'px';tip.style.setProperty('--arrow',cx-x+'px');tip.className=current?'show glide':'show';tip.setAttribute('aria-hidden','false');
+   current?.removeAttribute('aria-describedby');current=b;b.setAttribute('aria-describedby','capTip')}
+  if(current||focus)show();else openT=setTimeout(show,380)
+ }
+ function out(){clearTimeout(openT);openT=0;clearTimeout(hideT);hideT=setTimeout(hide,95)}
+ keys.forEach(b=>{
+   b.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'&&!e.buttons)want(b,false)});
+   b.addEventListener('pointerleave',out);b.addEventListener('mousemove',e=>{if(!e.buttons&&!current&&!openT)want(b,false)});b.addEventListener('focus',()=>{if(b.matches(':focus-visible'))want(b,true)});
+   b.addEventListener('blur',out);
+   b.addEventListener('pointerdown',e=>{hide();if(e.button!==0)return;b.setPointerCapture(e.pointerId);capDown={b,id:e.pointerId,ok:false}});
+   b.addEventListener('pointerup',e=>{if(capDown?.b===b&&capDown.id===e.pointerId)capDown.ok=doc.elementFromPoint(e.clientX,e.clientY)?.closest('button')===b});
+   b.addEventListener('pointercancel',()=>capDown=null);
+   b.addEventListener('click',e=>{const safe=e.detail===0||(capDown?.b===b&&capDown.ok);capDown=null;hide();if(!safe){e.preventDefault();e.stopPropagation()}});
+ });
+ box.addEventListener('keydown',e=>{if(e.key==='Escape'&&current){e.preventDefault();e.stopPropagation();hide()}});
+}
+
+
+
+installCaption();
+window.beaverZoomState=z=>{large=!!z;redrawMax()};
+// A modal makes the page behind it inert. Keep the caption buttons in the active top layer.
+function parentCaption(){
+ const parent=[...document.querySelectorAll('dialog:modal')].at(-1)||document.body;
+ if(box.parentNode!==parent){resetTip();parent.append(box,document.getElementById('capTip'))}
+}
+new MutationObserver(parentCaption).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open']});
+box.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;e.stopPropagation();const action='frame-'+b.dataset.window;
+ if(book)native(action).catch(()=>toast('窗口操作没有收到确认'));else send({op:'native',action});
+});
+if(book){const swap=q('#swap');const refresh=()=>{swap.title=swap.textContent;swap.setAttribute('aria-label',swap.title)};refresh();new MutationObserver(refresh).observe(swap,{childList:true})}
+})();
+</script>
 </body></html>

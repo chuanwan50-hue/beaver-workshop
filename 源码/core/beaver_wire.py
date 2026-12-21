@@ -561,19 +561,8 @@ def send(route: Mapping[str, Any], text: str, job_id: str) -> dict[str, Any]:
     except ValueError as exc:
         raise WireError(str(exc), "invalid_request", stage="request") from None
 
-    payload: dict[str, Any] = {
-        "model": model,
-        "messages": [{"role": "user", "content": text}],
-        "stream": False,
-    }
-    if effort != "default":
-        payload["reasoning_effort"] = effort
-
-    try:
-        body_bytes = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError, UnicodeEncodeError):
-        raise WireError("request payload is not valid UTF-8 JSON", "invalid_request", stage="request") from None
-
+    from dispatch_guard import authorized_body
+    body_bytes = authorized_body(route, text, job_id)
     if len(body_bytes) > MAX_REQUEST_BYTES:
         raise WireError("request exceeds size limit", "request_too_large", stage="request")
 

@@ -10,7 +10,7 @@ def identity(p):
     check(p.is_absolute() and p.is_dir() and p.resolve()==p,'项目须为已经存在、无链接的绝对目录')
     a=p.stat()
     return [a.st_dev,a.st_ino]
-def validated(g):
+def validated(g,*,model_scoped=False):
     check(set(g)=={'projects','expires','calls','permission','lead','connections','flags','manual','old','allow_rules'},'请核对登记字段')
     check(g['permission'] in ['ask','allow'] and type(g['calls']) is int and g['calls']>0,'请核对权限与总次数')
     check(type(g['expires']) in (int,float) and math.isfinite(g['expires']) and g['expires']>time.time(),'授权已到期')
@@ -22,7 +22,7 @@ def validated(g):
     check(set(lead)=={'kind','provider','model','family'} and all(type(x) is str and x for x in lead.values()),'主导绑定不完整')
     check(g['connections'],'尚未授权文字连接')
     for kind,c in g['connections'].items():
-        check(kind in ['codex','agy','claude','codebuddy'] and kind!=lead['kind'],'成员绑定有误')
+        check(kind in ['codex','agy','claude','codebuddy'] and (kind!=lead['kind'] or (model_scoped and all(m.split('/')[-1]!=lead['model'].split('/')[-1] for m in c['models']))),'成员绑定有误')
         check({'url','source','models','family','remaining','allow_unknown','limit'}<=set(c)<=
               {'url','source','models','family','remaining','allow_unknown','limit','key_env','timeout'},'连接字段有误，不能保存密钥')
         check(type(c['limit']) is int and c['limit']>0 and type(c['allow_unknown']) is bool and

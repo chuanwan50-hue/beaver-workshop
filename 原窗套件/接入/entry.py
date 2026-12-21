@@ -1,4 +1,4 @@
-"""离线候选。只向主导提供宿主本轮实际加载、已采用的手册原文选段。"""
+"""离线实操。只向主导提供宿主本轮实际加载、已采用的手册原文选段。"""
 from pathlib import Path
 from native import digest, require, parse
 import coordination as C

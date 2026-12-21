@@ -1859,7 +1859,7 @@ def project(d: Any) -> list[dict[str, Any]]:
     # If any duplicate carries a restricted/privacy marker, propagate restriction fail-closed.
     deduped: list[tuple[int, str, dict[str, Any]]] = []
     by_id: dict[str, dict[str, Any]] = {}
-    forced_restricted: set[str] = set()
+    forced_restricted: set[str] = set(d.get("sealedLegacyJobs", ()))
     extra_links: dict[str, list[str]] = {}
     for pos, raw in enumerate(raw_jobs):
         if not isinstance(raw, dict):

@@ -221,7 +221,7 @@ def search(kind):
     )
     for p in candidates:
         try:
-            if p.is_absolute() and p.is_file() and os.access(p, os.X_OK):
+            if p.is_absolute() and p.is_file() and p.stat().st_size > 0 and os.access(p, os.X_OK):
                 return str(p)
         except OSError:
             continue
@@ -239,6 +239,7 @@ def executable(kind, path):
     if (
         not p.is_absolute()
         or not p.is_file()
+        or p.stat().st_size == 0
         or not os.access(p, os.X_OK)
         or p.stem.lower() != kind
     ):

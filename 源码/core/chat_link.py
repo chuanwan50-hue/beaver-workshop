@@ -403,7 +403,7 @@ def serve(global_mode=False):
             req=json.loads(raw);method=req.get('method');p=req.get('params') or {}
             if 'id' not in req:continue
             out={'id':req['id'],'jsonrpc':'2.0'}
-            if method=='initialize':v=dict(protocolVersion=p['protocolVersion'],capabilities={'tools':{}},serverInfo=dict(name=NAME,version='0.1.11'))
+            if method=='initialize':v=dict(protocolVersion=p['protocolVersion'],capabilities={'tools':{}},serverInfo=dict(name=NAME,version='0.1.18'))
             elif method=='tools/list':v={'tools':tools}
 
             elif method=='tools/call':

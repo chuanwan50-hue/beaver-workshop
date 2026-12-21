@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import stable_adoption
+from dispatch_guard import system_user
 import ipaddress
 import json
 import math
@@ -29,6 +31,7 @@ from beaver_register import L, check, identity, validated  # noqa: E402
 from beaver_wire import _parse_url  # noqa: E402
 import clients as _clients  # noqa: E402
 from onboarding import family as _model_family  # noqa: E402
+import model_posts as posts
 import panel as _panel  # noqa: E402
 import responsibility as _responsibility  # noqa: E402
 
@@ -159,6 +162,12 @@ def _grant_status(d: dict[str, Any], g: dict[str, Any]) -> str:
     if isinstance(used, int) and isinstance(calls, int) and used >= calls:
         notes.append("次数已用完")
     t = d.get("panelActive")
+    try:
+        valid = g.get("adoption") == stable_adoption.workshop(g, t, CORE, system_user())
+    except (ValueError, OSError, TypeError):
+        valid = False
+    if not valid or g.get("revoked") or g.get("rev") != d.get("rev"):
+        notes.append("原安装或授权已变化，请重新核对")
     if not isinstance(t, dict) or (g.get("teamHash") and canonical_digest(t) != g["teamHash"]):
         notes.append("分工已变，请核对")
     if isinstance(t, dict) and t.get("old") and g.get("old") == "none":
@@ -454,7 +463,7 @@ def _prepare(d: dict[str, Any], a: dict[str, Any]) -> tuple[dict[str, Any], str,
     if client in PANEL_KIND_BOUND:
         check(lead_kind == client, f"当前已采用的主导为 {KIND_LABELS.get(lead_kind, lead_kind)}，与所选客户端 {CLIENT_NAMES[client]} 不一致")
 
-    adopted_model = t["catalog"][lead_idx][t["model"][lead_idx][0][0]]
+    adopted_model = posts.lead_model(t,lead_idx)
     raw_model = a.get("model")
     check(isinstance(raw_model, str) and bool(raw_model.strip()), "请提供主导型号")
     prov, mod, full_model = normalize_model(client, raw_model)
@@ -509,9 +518,9 @@ def _prepare(d: dict[str, Any], a: dict[str, Any]) -> tuple[dict[str, Any], str,
 
     for kind, raw_c in raw_conns.items():
         check(isinstance(kind, str) and kind in t["kinds"], f"不支持的岗位：{kind}")
-        check(kind != lead_kind, "帮手渠道不能与当前主导岗位相同")
+        check(kind != lead_kind or "modelRoles" in t, "帮手渠道不能与当前主导岗位相同")
         k_idx = t["kinds"].index(kind)
-        check(t["enabled"][k_idx] and (t["roles"][k_idx][1] or t["roles"][k_idx][2]), f"岗位 {KIND_LABELS.get(kind, kind)} 未在已采用分工中启用")
+        check(t["enabled"][k_idx] and (t["roles"][k_idx][1] or t["roles"][k_idx][2] or posts.any_role(t,k_idx,posts.BOT)), f"岗位 {KIND_LABELS.get(kind, kind)} 未在已采用分工中启用")
         check(isinstance(raw_c, dict), "渠道配置格式无效")
         allowed_keys = {"url", "source", "family", "models", "remaining", "allow_unknown", "limit", "key_env", "timeout"}
         required_keys = {"url", "source", "family", "models", "remaining", "allow_unknown", "limit"}
@@ -541,6 +550,11 @@ def _prepare(d: dict[str, Any], a: dict[str, Any]) -> tuple[dict[str, Any], str,
         mixed = (fam == "unknown" and len(families) > 1 and all(families)
                  and client == "codex" and url.startswith("http://127.0.0.1:")
                  and t["roles"][k_idx][1] and not t["roles"][k_idx][2])
+        if "modelRoles" in t:
+            mixed=fam=="unknown" and all(families)
+            check(not t["modelRoles"]["sources"][k_idx] or "channel_ids" in a,"请按已采用的渠道编号登记")
+            check(all(m in t["catalog"][k_idx] and not posts.self_target(t,k_idx,m)
+                      and any(posts.allows(t,k_idx,m,r) for r in (1,2,3)) for m in models),"型号未获岗位或与主导相同")
         for m in models:
             mf = _model_family(m) or "unknown"
             check(mixed or mf == "unknown" or mf == fam, f"型号 {m} 与家族 {fam} 不符")
@@ -587,7 +601,7 @@ def _prepare(d: dict[str, Any], a: dict[str, Any]) -> tuple[dict[str, Any], str,
         "old": "none",
         "allow_rules": True,
     }
-    checked = validated(copy.deepcopy(spec))
+    checked = validated(copy.deepcopy(spec),model_scoped="modelRoles" in t)
     checked.pop("expires")
     if "channel_ids" in a:
         checked["channel_ids"] = list(a["channel_ids"])
@@ -738,6 +752,7 @@ def panel(home: Path, a: dict[str, Any]) -> dict[str, Any]:
             rev=d["rev"],
             created=now,
         )
+        record["adoption"] = stable_adoption.workshop(record, d["panelActive"], CORE, system_user())
         d.setdefault("nativeGrants", {})[client] = record
         d["nativeEpoch"] = d.get("nativeEpoch", 0) + 1
         instructions = build_instructions(root, client, gid, meta["project"], record["connections"])
@@ -764,6 +779,9 @@ def authorized(d: dict[str, Any], x: dict[str, Any]) -> tuple[dict[str, Any], di
     g = grants.get(host)
     check(isinstance(g, dict) and g.get("id") == grant_id and g.get("host") == host, "工坊已暂停、撤权或过期")
 
+    check(not g.get("revoked") and g.get("rev") == d.get("rev")
+          and g.get("adoption") == stable_adoption.workshop(g, d.get("panelActive"), CORE, system_user()),
+          "安装、来源、分工或授权已变化，请重新核对原登记")
     # Enforce strict grant id uniqueness across all hosts and OpenCode beaverGrant.
     bg = d.get("beaverGrant")
     check(not (isinstance(bg, dict) and bg.get("id") == grant_id), "登记标识冲突，请撤销后重新登记")
@@ -807,7 +825,7 @@ def authorized(d: dict[str, Any], x: dict[str, Any]) -> tuple[dict[str, Any], di
         and all(isinstance(lead[k], str) and bool(lead[k]) for k in ("kind", "provider", "model", "family")),
         "主导绑定异常，请重新登记",
     )
-    adopted_model = t["catalog"][i][t["model"][i][0][0]]
+    adopted_model = posts.lead_model(t,i)
     expected_full = f"{lead['provider']}/{lead['model']}"
     model_matches = adopted_model == lead["model"] or adopted_model == expected_full
     kind_matches = t["kinds"][i] == lead["kind"] and (host not in PANEL_KIND_BOUND or t["kinds"][i] == host)

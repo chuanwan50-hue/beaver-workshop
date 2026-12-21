@@ -1,4 +1,4 @@
-"""从同一目录运行本机候选，启动系统只负责生命周期，不改成员与会话归属。"""
+"""从同一目录运行本机实操，启动系统只负责生命周期，不改成员与会话归属。"""
 import contextlib,os,sys,signal,json,secrets,socket,subprocess,time,uuid,threading,shutil,select
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent

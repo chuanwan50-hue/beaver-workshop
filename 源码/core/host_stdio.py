@@ -26,7 +26,7 @@ import host_context as HC  # noqa: E402
 import native_hosts as NH  # noqa: E402
 
 _MAX_LINE_BYTES = 1024 * 1024
-_SERVER_INFO = {"name": "beaver-native", "version": "0.1.0"}
+_SERVER_INFO = {"name": "beaver-native", "version": "0.1.18"}
 
 
 def _iter_lines(stream: Any):
@@ -72,7 +72,7 @@ def _format_stop(reason: str) -> str:
 
 
 class Server:
-    def __init__(self, home: Path, host: str, grant: str, project: str) -> None:
+    def __init__(self, home: Path, host: str, grant: str, project: str, *, family_port=None) -> None:
         self.home = NH.verify_home(home, require_db=True)
         check(host in NH.NATIVE_SUPPORTED, "不支持的宿主客户端")
         check(NH._GRANT_ID_RE.fullmatch(grant) is not None and grant.startswith(f"nh-{host}-"), "登记标识与宿主不符")
@@ -81,6 +81,10 @@ class Server:
         self.host = host
         self.grant = grant
         self.project = str(proj_path)
+        if family_port is None:
+            from trusted_install import load_port
+            family_port=load_port(self.home,host,grant,self.project)
+        self.family_port = family_port
         self.instance = uuid.uuid4().hex
         self._seen_ids: set[tuple[str, Any]] = set()
 
@@ -116,7 +120,7 @@ class Server:
         else:
             raise ValueError("不支持的宿主客户端")
 
-        result = HC.dispatch_verified(self.home, self.grant, self.instance, ctx, clean_args)
+        result = HC.dispatch_verified(self.home, self.grant, self.instance, ctx, clean_args, family_port=self.family_port)
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         return _tool_result(text, is_error=False)
 
@@ -148,6 +152,7 @@ class Server:
                     "capabilities": {"tools": {}},
                     "serverInfo": _SERVER_INFO,
                     "instructions": HC.MCP_INSTRUCTIONS,
+                "beaverManaged": self.family_port is not None,
                 },
             }
         if method == "ping":

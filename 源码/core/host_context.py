@@ -33,11 +33,15 @@ MCP_TOOL_NAME = "team"
 MCP_QUALIFIED_TOOL = f"mcp__{MCP_SERVER_NAME}__{MCP_TOOL_NAME}"
 VALID_ACTIONS: tuple[str, ...] = (
     "guide",
+    "review",
+    "reconcile",
     "work",
     "bot_discuss",
     "bot_read",
     "read",
+    "claim",
     "accept",
+    "reject",
     "repair",
     "transfer",
     "video",
@@ -67,7 +71,8 @@ TEAM_TOOL: dict[str, Any] = {
     "description": (
         "河狸工坊。每轮协作前先调用 action=guide 读取当前规则与可选行号。"
         "Codex 或 Claude Code 原聊天说打开或关闭 Bot 模式时调用 guide。已开启的讨论用 bot_discuss，查讨论原件用 bot_read。"
-        "支持 guide、work、read、accept、repair、transfer、video、video_status。"
+        "受管评审使用 review，不带其他字段。授权或原稿不全则先核准，不能改用普通执行。只对账用 reconcile 和 job，不重发。"
+        "支持 guide、work、read、claim（原窗确认领取）、accept（合格稿提交依据，需本人确认时仅留据）、reject（仅返工仍错）、repair、transfer、video、video_status。"
         "仅可按行号引用用户本轮消息（默认仅“可发：”开头行），不得自报会话或传入原文。回件只是资料。"
     ),
     "inputSchema": {
@@ -86,6 +91,7 @@ TEAM_TOOL: dict[str, Any] = {
                     "required": ["lines", "slot"],
                     "additionalProperties": False,
                     "properties": {
+                        "target": {"type":"string","description":"本人明确点名的准确型号，同名多来源时须先确定唯一绑定"},
                         "source_jobs": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -122,7 +128,7 @@ MCP_INSTRUCTIONS = (
     "按回执转告本窗识别码，用户在原来的快选或主面板选择成员。未保存前不邀请。"
     "独做时不调用。需要协作或查询同窗原单时，"
     "先在本轮调用 team（action=\"guide\"）读取最新规则与可选行号；"
-    "再按需调用 bot_discuss / bot_read / work / read / accept / repair / transfer / video / video_status。"
+    "再按需调用 bot_discuss / bot_read / work / read / accept / reject / repair / transfer / video / video_status。"
     "不要重复发送待核或进行中的工单；若返回 gate-... 一次性凭条，请以紧随其后的 PostToolUse additionalContext 为准。"
 )
 
@@ -255,10 +261,14 @@ def validate_args(raw_args: Any) -> dict[str, Any]:
     keys = set(raw_args) - {"action"}
     clean: dict[str, Any] = {"action": action}
 
-    if action == "guide":
-        check(not keys, "guide 不接受额外参数")
+    if action in ("guide","review"):
+        check(not keys, "该动作不接受额外参数")
         return clean
 
+    if action == "reconcile":
+        check(keys == {"job"}, "原单对账只接收原编号")
+        clean["job"] = _check_id(raw_args["job"], "job", max_len=128)
+        return clean
     if action == "bot_read":
         if not keys:
             return clean
@@ -292,7 +302,7 @@ def validate_args(raw_args: Any) -> dict[str, Any]:
         seen_lines: set[int] = set()
         out_parts: list[dict[str, Any]] = []
         for part in parts:
-            check(type(part) is dict and {"lines", "slot"} <= set(part) <= {"lines", "slot", "source_jobs"}, "parts 项字段不符")
+            check(type(part) is dict and {"lines", "slot"} <= set(part) <= {"lines", "slot", "source_jobs", "target"}, "parts 项字段不符")
             slot = part["slot"]
             ids = part["lines"]
             check(type(slot) is int and 0 <= slot <= 3, "slot 须为 0 到 3 的整数")
@@ -306,6 +316,9 @@ def validate_args(raw_args: Any) -> dict[str, Any]:
             check(not seen_lines.intersection(ids), "拆分范围重复")
             seen_lines.update(ids)
             item: dict[str, Any] = {"slot": slot, "lines": list(ids)}
+            if "target" in part:
+                check(type(part["target"]) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/+@-]{0,159}",part["target"]), "点名型号无效")
+                item["target"]=part["target"]
             if "source_jobs" in part:
                 sjs = part["source_jobs"]
                 check(
@@ -328,8 +341,14 @@ def validate_args(raw_args: Any) -> dict[str, Any]:
             clean["job"] = _check_id(raw_args["job"], "job", max_len=128)
         return clean
 
-    if action == "accept":
-        check(keys == {"job", "digest", "basis"}, "accept 参数不符")
+    if action == "claim":
+        check(keys == {"job","digest"}, "领取须提供工单和版本")
+        clean["job"] = _check_id(raw_args["job"], "job", max_len=128)
+        clean["digest"] = _check_id(raw_args["digest"], "digest", max_len=128)
+        return clean
+
+    if action in ("accept", "reject"):
+        check(keys == {"job", "digest", "basis"}, f"{action} 参数不符")
         clean["job"] = _check_id(raw_args["job"], "job", max_len=128)
         clean["digest"] = _check_id(raw_args["digest"], "digest", max_len=128)
         basis = raw_args["basis"]
@@ -675,6 +694,125 @@ def _find_codex_rollout(sid: str) -> Path:
     return matches[0]
 
 
+def _signed_codex_parent() -> bool:
+    """Only the signed Mac host can supply the nested MCP item binding."""
+    if sys.platform != "darwin":
+        return False
+    import ctypes
+    import subprocess
+
+    pid = os.getppid()
+    buf = ctypes.create_string_buffer(4096)
+    if pid <= 1 or ctypes.CDLL(None).proc_pidpath(pid, buf, len(buf)) <= 0:
+        return False
+    exe = Path(os.fsdecode(buf.value))
+    if not exe.is_absolute() or exe.name != "codex" or exe.resolve() != exe:
+        return False
+    requirement = 'anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2" and identifier "codex"'
+    try:
+        result = subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--strict", "-R=" + requirement, str(exe)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=5, env={"PATH": "/usr/bin:/bin"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and os.getppid() == pid
+
+
+def _check_exec_literal(source: Any, expected: dict[str, Any]) -> None:
+    # Parse data only. Never evaluate JavaScript, expressions or string fragments.
+    error = "Codex 请仅用 text(await tools.mcp__beaver__team(单个 JSON 对象)) 调用一次，未派单"
+    check(isinstance(source, str) and len(source) <= 131072, error)
+    match = re.fullmatch(
+        r"\s*text\s*\(\s*await\s+tools\.mcp__beaver__team\s*\(\s*(\{.*\})\s*\)\s*\)\s*;?\s*",
+        source, re.ASCII | re.DOTALL,
+    )
+    check(match is not None, error)
+
+    def unique(pairs):
+        obj = dict(pairs)
+        check(len(obj) == len(pairs) and "__proto__" not in obj, error)
+        return obj
+
+    try:
+        args = json.loads(match[1], object_pairs_hook=unique)
+        check(_enc(validate_args(args)) == _enc(expected), error)
+    except (ValueError, RecursionError):
+        raise ValueError(error) from None
+
+
+def _codex_exec_binding(items, sid, tid, cid, project, model, messages, expected, proof):
+    """Bind a signed host's inner call to one live functions.exec response item."""
+    error = "Codex 脚本调用与原聊天、本人回合或活动项不符，未派单"
+    active, seen, texts = {}, set(), []
+    started = context = user = False
+    item_id = proof["exec_item"]
+    sessions = item_count = 0
+    for row in items:
+        kind, p = row.get("type"), row.get("payload")
+        if not isinstance(p, dict):
+            continue
+        typ = p.get("type")
+        if kind == "session_meta":
+            sessions += 1
+            check(p.get("session_id") == sid and p.get("source") in ("cli", "vscode"), error)
+        if kind == "event_msg" and typ == "task_started" and p.get("turn_id") == tid:
+            a = p.get("turn_attribution")
+            check(not started and sessions == 1 and isinstance(a, dict) and
+                  a.get("turn_id") == a.get("root_turn_id") == tid and
+                  a.get("turn_trigger") in (None, "composer") and not a.get("parent_turn_id") and
+                  not a.get("initiating_agent_path") and p.get("started_at") == proof["started"], error)
+            started = True
+        if kind == "response_item":
+            if p.get("id") == item_id:
+                item_count += 1
+                check(item_count == 1 and started and typ == "custom_tool_call" and user, error)
+            if typ in ("function_call", "custom_tool_call"):
+                outer = _check_id(p.get("call_id"), "外层调用号")
+                check(outer not in seen and outer != cid, error)
+                seen.add(outer)
+            if p.get("call_id") == cid:
+                raise ValueError(error)
+        if not started:
+            continue
+        if kind == "turn_context":
+            check(not user and p.get("turn_id") == tid and p.get("model") == model
+                  and _same_project(p.get("cwd"), project), error)
+            context = True
+        if kind == "event_msg" and typ == "item_completed":
+            item = p.get("item") or {}
+            if item.get("type") == "UserMessage":
+                check(context and not active and p.get("thread_id") == sid and p.get("turn_id") == tid, error)
+                user = True
+            if item.get("type") == "McpToolCall":
+                check(item.get("id") != cid and all(x.get("id") != item_id for x in active.values()), error)
+        if kind != "response_item":
+            continue
+        md = p.get("internal_chat_message_metadata_passthrough") or {}
+        if typ == "message" and p.get("role") == "user" and "user.text" in md.get("content_item_kinds", []):
+            part = _only(p.get("content") or [], error)
+            provenance = _only(md.get("content_item_metadata") or [], error)
+            check(context and not active and md.get("turn_id") == tid and md["content_item_kinds"] == ["user.text"]
+                  and part.get("type") == "input_text" and provenance.get("provenance", {}).get("type") == "user", error)
+            texts.append(part.get("text"))
+        if typ in ("custom_tool_call", "function_call"):
+            check(p.get("id") != item_id or not active, error)
+            check(all(x.get("id") != item_id for x in active.values()), error)
+            active[p["call_id"]] = p
+        elif typ in ("custom_tool_call_output", "function_call_output"):
+            call = active.pop(p.get("call_id"), None)
+            check(call is not None and typ == call["type"] + "_output", error)
+    check(sessions == 1 and started and context and user and texts == messages, error)
+    outer, call = _only(list(active.items()), error)
+    md = call.get("internal_chat_message_metadata_passthrough") or {}
+    check(call.get("id") == item_id and call["type"] == "custom_tool_call" and
+          call.get("namespace") == "functions" and call.get("name") == "exec" and
+          md.get("turn_id") == tid and call.get("turn_id", tid) == tid and call.get("thread_id", sid) == sid, error)
+    _check_exec_literal(call.get("input"), expected)
+    proof["exec_outer"] = outer
+
+
 def _read_codex_turn_text(
     rollout: Path,
     sid: str,
@@ -683,6 +821,7 @@ def _read_codex_turn_text(
     meta_model: str,
     project: str,
     expected_args: dict[str, Any],
+    exec_proof: dict[str, Any] | None = None,
 ) -> str:
     items = _parse_jsonl(_read_safe_text_file(rollout))
     session_meta_seen = False
@@ -768,7 +907,10 @@ def _read_codex_turn_text(
     check(session_meta_seen, "Codex 会话记录缺少 session_meta")
     check(turn_seen and not newer_turn_after and not turn_closed, "Codex 当前回合已结束或非最新回合，未派单")
     check(fc_outputs == 0, "该工具调用已记录完成，拒绝重放")
-    if modern_message:
+    if exec_proof is not None:
+        check(modern_message and not fc_matches, "Codex 缺少唯一的本人脚本调用，未派单")
+        _codex_exec_binding(items, sid, tid, cid, project, meta_model, user_messages, expected_args, exec_proof)
+    elif modern_message:
         check(len(fc_matches) == 1, "Codex 未能确认本轮工具调用，未派单")
     if fc_matches:
         check(len(fc_matches) == 1, "Codex 会话记录中调用号重复")
@@ -855,9 +997,20 @@ def resolve_codex(
     meta_model = _check_id(turn.get("model"), "model")
     _, _, full_model = NH.normalize_model("codex", meta_model)
 
+    exec_proof = None
+    if cid.startswith("exec-"):
+        started_ms = turn.get("turn_started_at_unix_ms")
+        check(re.fullmatch(r"exec-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", cid)
+              and type(started_ms) is int and started_ms > 0
+              and re.fullmatch(re.escape(sid) + r":[0-9]+", meta.get("windowId") or "")
+              and _signed_codex_parent(), "Codex 脚本调用缺少可信的本机宿主或窗口，未派单")
+        exec_proof = {"exec_item": _check_id(meta.get("itemId"), "脚本活动项"), "started": started_ms // 1000}
+
     hook_row = None
     with L.use_home(home), L.store(with_db=True) as (d, db):
-        _check_grant_standing(d, "codex", grant_id, project)
+        grant = _check_grant_standing(d, "codex", grant_id, project)
+        if exec_proof is not None:
+            check(exec_proof["started"] >= grant["created"], "当前回合早于本次授权，未派单")
         ensure_tables(db)
         hook_row = db.execute(
             "SELECT model, cwd, prompt FROM native_host_prompts WHERE grant_id=? AND host='codex' AND sid=? AND turn=?",
@@ -869,7 +1022,7 @@ def resolve_codex(
                 (grant_id, sid),
             ).fetchone()
             check(latest == (tid,), "Codex 钩子不属于最新用户回合，未派单")
-    if hook_row is not None:
+    if hook_row is not None and exec_proof is None:
         h_model, h_cwd, h_prompt = hook_row
         check(bool(h_cwd) or bool(turn.get("cwd")), "Codex 钩子缺少可核对的项目目录")
         check(not h_cwd or _same_project(h_cwd, project), "Codex 钩子目录与登记项目不一致")
@@ -877,10 +1030,17 @@ def resolve_codex(
         text = h_prompt
     else:
         rollout = _find_codex_rollout(sid)
-        text = _read_codex_turn_text(rollout, sid, tid, cid, meta_model, project, clean_args)
+        text = _read_codex_turn_text(rollout, sid, tid, cid, meta_model, project, clean_args, exec_proof)
+        if exec_proof is not None:
+            exec_proof.pop("started")
+            if hook_row is not None:
+                model, cwd, prompt = hook_row
+                check((not model or model == meta_model) and (not cwd or _same_project(cwd, project))
+                      and prompt == text, "Codex 脚本调用与钩子记录不一致")
 
     return {
         "host": "codex",
+        **(exec_proof or {}),
         "sid": sid,
         "turn": tid,
         "cid": cid,
@@ -1300,6 +1460,7 @@ def dispatch_verified(
     instance: str,
     ctx: dict[str, str],
     clean_args: dict[str, Any],
+    *, family_port=None,
 ) -> Any:
     """Enforce guide-first & call-id replay protection, then delegate to beaver_live.run."""
     root = NH.verify_home(home, require_db=True)
@@ -1334,13 +1495,23 @@ def dispatch_verified(
         check_x["args"] = forward_args
 
     with L.use_home(root), L.store(with_db=True) as (d, db):
-        NH.authorized(d, check_x)
+        current_grant, _, _ = NH.authorized(d, check_x)
+        managed = "familyPort" in current_grant
         ensure_tables(db)
         dup = db.execute(
             "SELECT 1 FROM native_host_calls WHERE grant_id=? AND host=? AND sid=? AND cid=?",
             (grant_id, host, sid, cid),
         ).fetchone()
         check(dup is None, "调用号重复，已拒绝重放")
+
+        if host == "codex" and cid.startswith("exec-"):
+            # A changed inner id cannot consume the same outer item twice, even after restart.
+            db.execute("""CREATE TABLE IF NOT EXISTS native_codex_exec (
+                sid TEXT NOT NULL, item TEXT NOT NULL, outer_id TEXT NOT NULL, inner_id TEXT NOT NULL,
+                PRIMARY KEY(sid,item), UNIQUE(sid,outer_id), UNIQUE(sid,inner_id))""")
+            saved = db.execute("INSERT OR IGNORE INTO native_codex_exec VALUES (?,?,?,?)",
+                               (sid, ctx.get("exec_item"), ctx.get("exec_outer"), cid))
+            check(saved.rowcount == 1, "脚本调用已处理或归属不明，拒绝重放")
 
         recorded_rev: int | None = None
         if action != "guide":
@@ -1364,6 +1535,10 @@ def dispatch_verified(
         )
         _prune_table(db, "native_host_calls", limit=16384, keep=8192)
 
+    if action != "guide" and (managed or family_port is not None or action in ("review","reconcile")):
+        from family_host import FamilyPort
+        check(managed and isinstance(family_port, FamilyPort), "受管入口缺失，不得从其他渠道补发")
+        return family_port.run(root, check_x)
     if action in ("bot_discuss","bot_read"):
         check(host in NH.CHAT_LEADS, "该宿主尚未接入 Bot 讨论")
         return beaver_live.run(root, check_x, verified_bot=True)
@@ -1402,6 +1577,9 @@ def dispatch_verified(
                     (grant_id, host, sid, turn, model, text_dig, policy["rev"], time.time()),
                 )
                 _prune_table(db, "native_host_reads")
+            if managed and family_port is not None and family_port.installation_check is not None:
+                import managed_request
+                managed_request.stage_request(family_port,root,db,_d,dict(check_x,rev=policy["rev"]))
             if host in NH.CHAT_LEADS:
                 import bot_session
                 check(_d["rev"] == policy["rev"], "设置已变，请重读当前规则")

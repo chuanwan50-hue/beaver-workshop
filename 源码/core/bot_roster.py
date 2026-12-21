@@ -25,6 +25,7 @@ if str(CORE) not in sys.path:
 
 from beaver_register import check  # noqa: E402
 import beaver_live  # noqa: E402
+import model_posts as posts
 import beaver_route  # noqa: E402
 from beaver_wire import WireError, _parse_url, credential_for  # noqa: E402
 import native_hosts as NH  # noqa: E402
@@ -416,7 +417,7 @@ def _compute(
     pool = _validate_connections_schema(g.get("connections"), set(kinds))
     now = time.time()
     exhausted_sources, source_budgets = _apply_observed_quotas(
-        pool, g.get("observed"), lead_kind, now
+        pool, g.get("observed"), "" if "modelRoles" in t else lead_kind, now
     )
 
     grant_bind = [
@@ -454,7 +455,7 @@ def _compute(
         global_block = "本轮消息要求独做或暂不外派"
     elif _ASSIGN_SOLO_RE.search(assign_rule) is not None:
         global_block = "当前协作规则要求主导独做"
-    elif t["r"][1] == -1 and not t["order"]:
+    elif "modelRoles" not in t and t["r"][1] == -1 and not t["order"]:
         global_block = "当前分工为主导独做"
     elif not t["flags"][1]:
         global_block = "自动派活权限未开启"
@@ -468,7 +469,7 @@ def _compute(
     if global_block is not None:
         for idx in ordered_indices:
             kind = kinds[idx]
-            if idx == lead_idx or kind == lead_kind:
+            if "modelRoles" not in t and (idx == lead_idx or kind == lead_kind):
                 continue
             conn = pool.get(kind)
             if conn is None:
@@ -483,16 +484,16 @@ def _compute(
                 pending_unavail.append((None, k_label, global_block))
     else:
         route_candidates = copy.deepcopy(pool)
-        route_candidates[lead_kind] = {"family": lead_family}
+        route_candidates.setdefault(lead_kind, {"family": lead_family})
 
         for idx in ordered_indices:
             kind = kinds[idx]
-            if idx == lead_idx or kind == lead_kind:
+            if "modelRoles" not in t and (idx == lead_idx or kind == lead_kind):
                 continue
             k_label = _kind_display(kind)
             conn = pool.get(kind)
             if conn is None:
-                if t["enabled"][idx] and t["roles"][idx][1]:
+                if t["enabled"][idx] and posts.any_role(t,idx,posts.BOT):
                     pending_unavail.append((None, k_label, "未在当前授权中配置连接"))
                 continue
 
@@ -510,13 +511,13 @@ def _compute(
                     pending_unavail.append((None, k_label, "未在当前分工中启用"))
                 continue
 
-            if not t["roles"][idx][1]:
+            if not posts.any_role(t,idx,posts.BOT):
                 targets = _connection_target_models(cat_models, conn_models)
                 if targets:
                     for m in targets:
-                        pending_unavail.append(((src, m), f"{k_label} · {m}", "未开启执行权限"))
+                        pending_unavail.append(((src, m), f"{k_label} · {m}", "未开启讨论岗位" if "modelRoles" in t else "未开启执行权限"))
                 else:
-                    pending_unavail.append((None, k_label, "未开启执行权限"))
+                    pending_unavail.append((None, k_label, "未开启讨论岗位" if "modelRoles" in t else "未开启执行权限"))
                 continue
 
             if not cat_models:
@@ -543,6 +544,9 @@ def _compute(
                     pending_unavail.append((None, k_label, "型号名称格式不合规"))
                     continue
 
+                if not posts.allows(t,idx,model_name,posts.BOT) or posts.self_target(t,idx,model_name):
+                    pending_unavail.append(((src,model_name),f"{k_label} · {model_name}","未取得讨论资格或为当前主导"))
+                    continue
                 target_key = (src, model_name)
                 if target_key in seen_targets:
                     continue
@@ -603,7 +607,7 @@ def _compute(
 
                 try:
                     chosen_route = beaver_route.choose(
-                        t_for_route, route_candidates, chosen_slot, pinned=kind
+                        t_for_route, route_candidates, chosen_slot, pinned=kind, discussion=True
                     )
                 except ValueError:
                     pending_unavail.append((target_key, disp_name, "路由校验未通过"))
@@ -668,7 +672,7 @@ def _compute(
 
     pool_source_counts: dict[str, int] = {}
     for k, c in pool.items():
-        if k != lead_kind:
+        if k != lead_kind or "modelRoles" in t:
             pool_source_counts[c["source"]] = pool_source_counts.get(c["source"], 0) + 1
     avail_source_counts: dict[str, int] = {}
     for entry in available_entries:

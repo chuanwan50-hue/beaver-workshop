@@ -19,11 +19,41 @@ export const Beaver = async ({client,directory}) => {
     child.stdin.end(JSON.stringify({...data,project,instance,grant:install.grant}))
   })
   const turns=new Map(), pending=new Map(), denied=new Set()
+  // Only an explicit final receipt for a completed repair in this turn can record a refusal.
+  const finish = async sid => {
+    const msg=turns.get(sid)
+    if(!msg?.repairs?.length || denied.has(sid))return
+    const path={id:sid}, s=(await client.session.get({path})).data
+    if(s.id!==sid || s.parentID || realpathSync(s.directory)!==project)return
+    const ms=(await client.session.messages({path})).data
+    const u=ms.filter(x=>x.info.role==='user').at(-1), last=ms.at(-1), a=last.info
+    if(u.info.sessionID!==sid || u.info.id!==msg.message.id || body(u)!==body(msg) ||
+       a.role!=='assistant' || a.sessionID!==sid || a.parentID!==u.info.id || a.agent!==u.info.agent ||
+       a.error || !a.time.completed || a.finish!=='stop' || a.modelID!==u.info.model.modelID ||
+       a.providerID!==u.info.model.providerID)return
+    const lines=body(last).trimEnd().split(/\r?\n/), decisions=new Map()
+    while(lines.at(-1)?.startsWith('返工未通过 #')){
+      const match=/^返工未通过 #([a-f0-9]{8})｜(.{5,1600})$/u.exec(lines.pop())
+      if(!match || decisions.has(match[1]))return
+      decisions.set(match[1],match[2])
+    }
+    for(const [ref,basis] of decisions){
+      const {cid,model,job,digest,answer}=one(msg.repairs.filter(v=>v.job.endsWith(ref)))
+      const step=one(ms.filter(x=>x.info.parentID===u.info.id && x.info.sessionID===sid &&
+        x.info.role==='assistant' && x.parts.some(p=>p.type==='tool' && p.callID===cid)))
+      const part=one(step.parts.filter(p=>p.type==='tool' && p.tool===tool && p.callID===cid))
+      if(part.state.status!=='completed' || part.state.metadata?.truncated || part.state.output!==answer ||
+         part.state.input.action!=='repair' || model!==a.providerID+'/'+a.modelID ||
+         turns.get(sid)!==msg || denied.has(sid))return
+      await invoke({sid,rev:msg.rev,turn:u.info.id,cid,model,text:body(u),finalReceipt:true,
+                    args:{action:'reject',job,digest,basis}})
+    }
+  }
   return {
     config: async cfg=>{
       cfg.mcp ??= {}
       if (cfg.mcp.beaver) throw Error('已有同名工坊入口，请核对')
-      cfg.mcp.beaver={type:'local',command:[install.python,'-IB','-Xutf8',install.core+'/beaver_mcp.py'],enabled:true}
+      cfg.mcp.beaver={type:'local',command:[install.python,'-IB','-Xutf8',install.core+'/beaver_mcp.py',install.permission],enabled:true}
       cfg.permission ??= {}
       if (typeof cfg.permission!=='object') throw Error('请先核对现有权限')
       if (cfg.permission[tool]===undefined || (cfg.permission[tool]==='allow' && install.permission==='ask')) cfg.permission[tool]=install.permission
@@ -53,6 +83,7 @@ export const Beaver = async ({client,directory}) => {
         if(p.reply==='reject')denied.add(pending.get(p.requestID))
         pending.delete(p.requestID)
       }
+      if(e.type==='session.idle')await finish(p.sessionID).catch(()=>{}) // No evidence, no change.
       if(e.type==='session.deleted') {turns.delete(p.info.id);denied.delete(p.info.id)}
     },
     'tool.execute.after':async(i,o)=>{
@@ -74,6 +105,14 @@ export const Beaver = async ({client,directory}) => {
            !isDeepStrictEqual(p.state.input,i.args)) throw Error()
         const answer=await invoke({sid,rev:msg.rev,turn:u.info.id,cid:i.callID,model,text:body(u),args:i.args})
         if(turns.get(sid)!==msg)throw Error()
+        if(i.args.action==='repair' && install.permission==='allow'){
+          const rows=JSON.parse(answer)
+          if(Array.isArray(rows) && rows.length===1 && rows[0].status==='received' && rows[0].repairCheck){
+            const {id:job,digest}=rows[0]
+            msg.repairs??=[]
+            msg.repairs.push({cid:i.callID,model,job,digest,answer})
+          }
+        }
         o.content=[{type:'text',text:answer}]
       } catch { o.content=[{type:'text',text:'工坊未能核实原聊天或权限，先查原单，请勿重派。'}] }
     }

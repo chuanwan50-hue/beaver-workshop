@@ -15,26 +15,43 @@ def prior(db, owner):
         "SELECT body FROM beaver WHERE json_extract(body,'$.owner')=? ORDER BY rowid DESC LIMIT 100", (owner,))]
 
 
-def before(db, owner, text, team, grant):
+def before(db, owner, text, team, grant, *, details=False):
     records=prior(db,owner)
-    opened=[r['id'] for r in records if r.get('status') in ('pending','unknown','held')]
-    short=[r['id'] for r in records if r.get('status') in ('received','accepted','manual')][:6]
+    def label(r):
+        if not details:
+            return r['id']
+        model=r.get('model')
+        if not isinstance(model,str) or not re.fullmatch(r'[A-Za-z0-9._:/+-]{1,160}',model):
+            model='未知成员'
+        return r['id']+'（'+model+'，'+r['status']+'）'
+    opened=[label(r) for r in records if r.get('status') in ('pending','unknown','held')]
+    short=[label(r) for r in records if r.get('status') in ('received','accepted','manual','rejected')][:8 if details else 6]
     notes=[]
     if opened:
-        notes.append('有在途或结果未明的原单，涉及同一事项先查：'+'、'.join(opened[:4]))
+        notes.append('有在途或结果未明的原单，涉及同一事项先查：'+'、'.join(opened[:8 if details else 4]))
     if short:
         notes.append('本聊天最近可查工单（不自动转交）：'+'、'.join(short))
     if re.search('自己做|不派|独做|仅讨论|只讨论|不要发|停下',text):
         notes.append('本轮收窄了操作，按要求独做或停止。')
     elif re.search('分工|分别|并行|帮手|协作|评审|挑刺|核对两|分头',text):
-        roles=[k for i,k in enumerate(team['kinds']) if i!=team['r'][0] and team['enabled'][i]
-               and team['roles'][i][1] and k in grant['connections']]
+        import model_posts
+        review=bool(re.search('挑刺|评审|复核',text))
+        role=model_posts.REVIEW if review else model_posts.WORK
+        roles=[]
+        for i,kind in enumerate(team['kinds']):
+            conn=grant['connections'].get(kind)
+            if not conn or not team['enabled'][i] or review and team['audits'][i]==1:continue
+            for model in team['catalog'][i]:
+                if (model_posts.allows(team,i,model,role) and not model_posts.self_target(team,i,model)
+                        and model in conn['models']):
+                    roles.append(kind+' / '+model)
+        label='评审' if review else '执行'
         if not team['flags'][1] or grant['used']>=grant['calls']:
             notes.append('不能新派，先核权限和次数。')
         elif not roles:
-            notes.append('执行岗未接通，有未覆盖工作时说明缺口。')
+            notes.append(label+'岗未接通，有未覆盖工作时说明缺口。')
         else:
-            notes.append('本轮可核对的执行岗：'+'、'.join(roles)+'。先对照在办、已验与本轮要求，只补未覆盖部分。')
+            notes.append('本轮可核对的'+label+'岗：'+'、'.join(roles)+'。仅为已采用的候选，实际提交前另核能力、作者、范围和额度。')
     return '\n'.join(notes)
 
 
@@ -46,7 +63,7 @@ def author_families(db,who,part,material):
     found=set()
     exclude=set()
     for job in prior(db,who):
-        if job.get('status') not in ('received','accepted','manual','replaced'): continue
+        if job.get('status') not in ('received','accepted','manual','rejected','replaced'): continue
         raw=(job.get('reply') or {}).get('text','').strip()
         if not raw or raw not in material: continue
         found.add(job['id'])

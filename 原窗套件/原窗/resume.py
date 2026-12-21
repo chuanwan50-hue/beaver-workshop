@@ -74,6 +74,8 @@ with contextlib.ExitStack() as stack:
     if hold:srv.svc.channel.stopped=True
     # 持有本场独占锁，此前的执行服务已退出，保留原单和发出凭据。
     import legion as L
+    if fake and not hold and not srv.svc.channel.live and r.name.startswith('duo-') and (r/'面板版本').is_file():
+        L.run=srv.svc.run_local_example
     with L.use_home(srv.svc.core.legion_home),L.store() as d:
         for job in d['jobs']:
             if job.get('globalOwner') and job.get('releasedAt') and job['status'] in ('运行中','取消中'):

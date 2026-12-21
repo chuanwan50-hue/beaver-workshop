@@ -6,13 +6,13 @@
 </p>
 
 <p align="center">
-  <a href="https://beava.pages.dev/download/workshop/v0.1.17/mac"><img src="docs/home/mac.png" height="40" alt="下载 Mac 版 0.1.17"></a>&nbsp;&nbsp;
-  <a href="https://beava.pages.dev/download/workshop/v0.1.17/windows"><img src="docs/home/windows.png" height="40" alt="下载 Windows 版 0.1.17"></a>
+  <a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.18/Beaver-Workshop-0.1.18-Mac.zip"><img src="docs/home/mac.png" height="40" alt="下载 Mac 版 0.1.18"></a>&nbsp;&nbsp;
+  <a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.18/Beaver-Workshop-0.1.18-Windows-x64.zip"><img src="docs/home/windows.png" height="40" alt="下载 Windows 版 0.1.18"></a>
 </p>
 
-<p align="center"><sub>上方按钮提供中文文件名　·　<a href="https://beava.pages.dev/SHA256-v0.1.17-v1.1.3.txt">核对文件</a>　·　GitHub 备用下载（英文文件名）　<a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.17/Beaver-Workshop-0.1.17-Mac.zip">Mac</a>　·　<a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.17/Beaver-Workshop-0.1.17-Windows-x64.zip">Windows</a></sub></p>
+<p align="center"><sub><a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.18/SHA256.txt">核对文件</a>　·　<a href="https://beava.pages.dev/">访问官网</a></sub></p>
 
-<p align="center">Mac · Windows 0.1.17　·　<a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/tag/v0.1.17">版本说明和校验值</a>　·　<a href="GUIDE.md">使用指南</a>　·　<a href="BUILD.md">源码构建</a></p>
+<p align="center">Mac · Windows 0.1.18　·　<a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/tag/v0.1.18">版本说明和校验值</a>　·　<a href="GUIDE.md">使用指南</a>　·　<a href="BUILD.md">源码构建</a></p>
 
 ## 让几个 AI 在同一个聊天里分工
 
@@ -24,13 +24,13 @@
 
 ## 第一次使用
 
-- **Mac** 适用 Apple 芯片和 macOS 14 以上。完整解压后将应用放入自己的“应用程序”文件夹。应用仅本机签名，未公证。首次遇到系统拦截，先看[安装、校验和单独授权步骤](GUIDE.md)。可先点概览中的“原聊天离线实操”，用模拟角色体验派单、核对和查原答。
-- **Windows** 适用 Windows 10 / 11 x64，需 WebView2。完整解压到独立目录，打开 BeaverWorkshop.exe。已交叉编译并完成离线逻辑自检，尚未通过 Windows 真机验收。可先运行“Windows本机自检.cmd”。
-- **从旧版升级** 请先退出并备份旧程序和数据。若原程序旁有“工坊数据”，在原位置更新程序并保留该文件夹。不要直接覆盖整个文件夹。升级后核对接入和授权。需要继续使用上版流程时，可从[历史版本](https://github.com/chuanwan50-hue/beaver-workshop/releases/tag/v0.1.14)下载。
+- **Mac** 需要 Apple 芯片与 macOS 14 或更高版本。完整解压后，从解压位置打开“河狸工坊”，按提示安装或选择已装应用。只有本机签名，未经 Apple 公证。
+- **Windows** 需要 Windows 10 或 11 x64 与 WebView2。完整解压后运行“安装河狸工坊.exe”，可以改安装位置和快捷方式选项。安装程序未做代码签名。
+- **升级前** 先收完在途任务，退出旧应用，备份程序和数据。打开新包后核对原位置，保留便携版同级的“工坊数据”。资料升级后先核对分工，再重新授权。不要拿旧程序写入已升级的库。[查看升级与回退说明](GUIDE.md)
 
-## 0.1.17 更新
+## 0.1.18 更新
 
-新装时数据保存在当前用户目录，原地升级优先沿用应用旁的旧数据。改进本机入口识别，处理历史记录异常，解决首启读写失败时显示“本地回执编号不匹配”的问题。
+同一个软件里的不同型号可以分别担任主导、执行、评审或讨论。只选了软件时，在有效岗位和已授权范围内选择型号。引用评审流程、修改按钮名称不会触发评审。新增旧资料升级检查、回件中断后的原单查回和内置手册 1.1.5。
 
 ## 0.1.15 新增 Bot 讨论
 

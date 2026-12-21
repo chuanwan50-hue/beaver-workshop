@@ -352,9 +352,15 @@ def _check_codex_base_auth(
     return g, p, t, rev
 
 
+def _disk_id(value):
+    # A non-numeric prefix prevents SQLite INTEGER affinity converting uint64 into REAL.
+    check(type(value) is int and value >= 0, "项目编号无效")
+    return value if value < 2**63 else "u:"+str(value)
+
+
 def _check_codex_authorized(
     d: dict[str, Any], ctx: dict[str, str]
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, int, int, int]:
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], str, int | str, int | str, int]:
     """Verify native authorization AND Bot dispatch permissions without mutating `d`."""
     g, p, t, rev = _check_codex_base_auth(d, ctx)
 
@@ -376,7 +382,7 @@ def _check_codex_authorized(
             "manual": bool(g.get("manual")),
         }
     )
-    return g, p, t, perm_sig, int(ident[0]), int(ident[1]), rev
+    return g, p, t, perm_sig, _disk_id(ident[0]), _disk_id(ident[1]), rev
 
 
 def _clean_person(raw: Any, label: str) -> dict[str, str]:
@@ -1119,7 +1125,7 @@ def bound_room(d, db, x):
     _, _, team, sig, dev, ino, rev = _check_codex_authorized(d, ctx)
     if (sig,dev,ino,rev) != tuple(rec[k] for k in ("perm_sig","project_dev","project_ino","rev")):
         return None
-    if not team["order"] and team["r"][1] == -1:
+    if "modelRoles" not in team and not team["order"] and team["r"][1] == -1:
         return None
     if any(ctx[k] != rec["ctx"][k] for k in ("host","grant","project","sid","model")):
         return None

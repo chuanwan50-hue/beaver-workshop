@@ -1247,6 +1247,10 @@ def _detect_impl(folder: pathlib.Path, models: list[str]) -> dict:
 def detect(folder: pathlib.Path, models: list[str]) -> dict:
     """Safely inspect opencode.json inside a symlink-free absolute directory."""
     try:
+        if isinstance(folder, str) and folder.strip() and "\x00" not in folder:
+            folder = pathlib.Path(folder)
+        if not isinstance(folder, pathlib.Path) or not folder.is_absolute():
+            raise _Reject("请提供包含 opencode.json 的绝对目录")
         return _detect_impl(folder, models)
     except _Reject as exc:
         raise ValueError(exc.args[0]) from None

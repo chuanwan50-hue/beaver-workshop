@@ -457,7 +457,7 @@ def _load_group(db: Any, gid: str) -> dict[str, Any] | None:
 
 def _check_team_dispatch_flags(d: dict[str, Any], t: dict[str, Any]) -> None:
     check(bool(t["flags"][1]), "自动派活未授权")
-    check(t["r"][1] != -1 or bool(t["order"]), "已采用主导独做")
+    check("modelRoles" in t or t["r"][1] != -1 or bool(t["order"]), "已采用主导独做")
     assign_rule = (d.get("rules") or {}).get("assign", "") if isinstance(d.get("rules"), dict) else ""
     check(not (isinstance(assign_rule, str) and _SOLO_ASSIGN_RE.search(assign_rule)), "当前分工要求主导独做")
 

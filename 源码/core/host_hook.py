@@ -108,7 +108,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         try:
             ctx, clean_args, instance = HC.resolve_post_tool(home, ns.host, ns.grant, project, ev)
-            result = HC.dispatch_verified(home, ns.grant, instance, ctx, clean_args)
+            from trusted_install import load_port
+            port=load_port(home,ns.host,ns.grant,project)
+            result = HC.dispatch_verified(home, ns.grant, instance, ctx, clean_args, family_port=port)
             text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, separators=(",", ":"))
             _emit(_post_output(text))
         except ValueError as exc:

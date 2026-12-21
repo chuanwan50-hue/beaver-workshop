@@ -1,4 +1,4 @@
-"""仅用于隔离候选。原生一次许可绑定当前进行中的工具调用，核稿的内部步骤不另取宿主许可。"""
+"""仅用于隔离实操。原生一次许可绑定当前进行中的工具调用，核稿的内部步骤不另取宿主许可。"""
 import hmac,time,uuid,re
 import legion as L
 from native import check_host,require,enc,parse,digest,permitted_task

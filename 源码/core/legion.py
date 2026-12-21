@@ -315,7 +315,7 @@ def init_isolated_opencode(root, host_endpoint, receiver=None):
                 adoptedAt=now,
             ),
         )
-        require(isolated_opencode_ready(d), "隔离候选初始化自检未通过")
+        require(isolated_opencode_ready(d), "离线实操初始化自检未通过")
         bind_receiver()
         return dict(iso)
 
@@ -385,6 +385,8 @@ def expire_material(d, now):
         until=f.get('retainUntil')
         if until is None or until>now:continue
         jobs=[j for j in d['jobs'] if j.get('flow')==key]
+        if any(j["id"] in d.get("sealedLegacyJobs", ()) for j in jobs):
+            continue
         if any(busy(j) for j in jobs) or any(t.get('flow')==key for t in d['tickets']):
             f.update(withdrawn=True,stopped=True)
             continue
@@ -422,6 +424,7 @@ def expire(d):
             )
     live = {"运行中", "取消中", "待核查"}
     referenced = {jid for j in d["jobs"] for jid in j.get("fromJobs", [])}
+    referenced.update(d.get("sealedLegacyJobs", ()))
     d["jobs"] = [
         j
         for i, j in enumerate(d["jobs"])
@@ -439,22 +442,28 @@ def expire(d):
 def store(*, with_db=False):
     root = home()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(not (root / ".freeze").exists(), "切换未完成，禁止新建或写入")
+    require(not (root / ".ready").exists() or (root / "legion.sqlite3").is_file(), "迁移库缺失，禁止新建")
+    if (root/".ready").exists():
+        import upgrade_v4
+        upgrade_v4.verify_ready(root)
     db = sqlite3.connect(root / "legion.sqlite3", timeout=6, isolation_level=None)
     try:
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
         require(
-            version in (0, 1, 2, 3),
-            "数据来自更新的版本，请升级程序",
+            version == 4 or (version == 0 and not db.execute("SELECT 1 FROM sqlite_master").fetchone()),
+            "数据代次不兼容，请保留原库并先做隔离迁移",
         )
         db.execute(
             "CREATE TABLE IF NOT EXISTS team(id INTEGER PRIMARY KEY, body TEXT NOT NULL)"
         )
         row = db.execute("SELECT body FROM team WHERE id=1").fetchone()
+        require(version == 0 or row is not None, "主记录缺失，不自动初始化")
         if row:
             d = json.loads(row[0])
         else:
-            db.execute("PRAGMA user_version=3")
+            db.execute("PRAGMA user_version=4")
             d = dict(
                 members=[],
                 sources=[],
@@ -468,32 +477,6 @@ def store(*, with_db=False):
                 tickets=[],
                 panelBook=0,  # Only new teams default to the bundled handbook.
                 rev=0,
-            )
-        if version in (1, 2) and row:
-            require(
-                not d.get("batch")
-                and not d.get("unresolved")
-                and not any(busy(j) for j in d["jobs"]),
-                "请先在旧版本结清未完成的工单，再升级",
-            )
-            with contextlib.closing(
-                sqlite3.connect(root / ("team-" + uid() + ".backup"))
-            ) as snapshot:
-                with contextlib.closing(
-                    sqlite3.connect(root / "legion.sqlite3")
-                ) as reader:
-                    reader.backup(snapshot)
-                require(
-                    snapshot.execute("pragma integrity_check").fetchone()[0] == "ok",
-                    "未能备份旧版",
-                )
-            db.execute("PRAGMA user_version=3")
-            d["tickets"] = []
-            d.pop("leadLaunch", None)
-            d.pop("plan", None)
-            d.pop("scan", None)
-            d["notice"] = (
-                "已保留旧分工并备份。使用客户端派单前，请重新选择主导绑定会话。"
             )
         d.setdefault("paused", False)
         d.setdefault("projects", [])
@@ -511,6 +494,7 @@ def store(*, with_db=False):
             setup_flow.invalidate(d)
         yield (d, db) if with_db else d
         body = json.dumps(d, ensure_ascii=False, separators=(",", ":"))
+        require(db.execute("pragma user_version").fetchone() == (4,), "写入时库代次已变")
         if not row or body != row[0]:
             db.execute("REPLACE INTO team VALUES (1,?)", (body,))
         db.commit()
@@ -1243,6 +1227,8 @@ def _check_dispatch(job_id, ticket, msg, *, release):
     """Serialize the final local release with edits. Never lock during inference."""
     with store() as d:
         job = by(d, "jobs", job_id)
+        require(not any("familyPort" in g for g in (d.get("nativeGrants") or {}).values())
+                and not os.path.lexists(home().parent / "受管安装"), "须使用原受管入口")
         require(job["status"] == "运行中" and not job.get("releasedAt") and job["id"] == ticket["id"], "工单已停止或已交接")
         require(not d["paused"] and ticket["expires"] > time.time()
                 and d["rev"] == job["configRev"] and d["lead"] == job["lead"],
@@ -1310,6 +1296,8 @@ def run(ticket):
     # Reading the credential store can block on the OS. Do that before the
     # final, atomic ticket consumption so a pause or expiry wins the race.
     with store() as d:
+        require(not d.get("paused") and not any("familyPort" in g for g in (d.get("nativeGrants") or {}).values())
+                and not os.path.lexists(home().parent / "受管安装"), "已暂停或须使用原受管入口")
         t = next((x for x in d["tickets"] if x["id"] == ticket), None)
         require(t, "请重新预览，确认已用过、过期或成员设置有变化")
         m = by(d, "members", t["member"])
@@ -1318,6 +1306,8 @@ def run(ticket):
                 "确认内容或会话已变化，请重新预览")
     key = read_key(s) if s["kind"] not in clients.TOOLS else ""
     with store() as d:
+        require(not d.get("paused") and not any("familyPort" in g for g in (d.get("nativeGrants") or {}).values())
+                and not os.path.lexists(home().parent / "受管安装"), "已暂停或须使用原受管入口")
         t = next((x for x in d["tickets"] if x["id"] == ticket), None)
         require(t, "请重新预览，确认已用过、过期或成员设置有变化")
         if t.get("replaces") and not t.get("project"):
@@ -1912,60 +1902,25 @@ def action(a):
         token = a.get("id", "")
         require(re.fullmatch("[0-9a-f]{32}", token or ""), "需要指定本版备份编号")
         backup = home() / ("team-" + token + ".backup")
-        require(backup.is_file() and not backup.is_symlink(), "找不到本版备份")
-        with contextlib.closing(
-            sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)
-        ) as r:
-            require(
-                r.execute("pragma integrity_check").fetchone()[0] == "ok"
-                and r.execute("pragma user_version").fetchone()[0] in (1, 2, 3),
-                "备份损坏或版本不兼容",
-            )
-            saved = json.loads(
-                r.execute("SELECT body FROM team WHERE id=1").fetchone()[0]
-            )
-        require(not any(busy(j) for j in saved["jobs"]), "备份里有未结清的工单")
+        require(backup.is_file() and backup.resolve() == backup and backup.stat().st_nlink == 1, "备份来源异常")
+        with contextlib.closing(sqlite3.connect(backup.as_uri()+"?mode=ro", uri=True)) as reader:
+            import upgrade_v4
+            upgrade_v4.check(reader, 4)
+            saved = json.loads(reader.execute("SELECT body FROM team WHERE id=1").fetchone()[0])
         with store() as d:
-            require(
-                not any(
-                    busy(j) or workshop.phase(j) in ("待验收", "待返工", "待主导处理")
-                    for j in d["jobs"]
-                ),
-                "请先核查未完成的任务并完成验收",
-            )
-            require(
-                {x["id"] for x in d["sources"] if x["secret"]}
-                == {x["id"] for x in saved["sources"] if x["secret"]},
-                "密钥来源已变更，请手动重新连接",
-            )
-            require(not d.get("batch") and not saved.get("batch"), "请先核查验证状态")
-            saved["leadEpoch"] = max(d.get("leadEpoch", 0), saved.get("leadEpoch", 0)) + 1
-            for k in ("leadLaunch", "leadRead", "leadMode", "codexLeadSig", "plan", "scan"):
-                saved.pop(k, None)
-            saved.pop("globalReads", None)
-            saved.pop("extensionScope", None)
-            saved["globalDispatched"] = d.get("globalDispatched", [])
-            saved.pop("globalLink", None)
-            saved["accessRev"] = d["rev"] + 1
-            if d.get("globalLink"):
-                saved["globalLink"] = dict(d["globalLink"], on=False, enabled=False)
-            saved.pop("chatLink", None)
-            if d.get("chatLink"):
-                saved["chatLink"] = dict(d["chatLink"], owner="", proof={})
-            saved["paused"] = d["paused"] or saved.get("paused", False)
-            saved.update(
-                tickets=[],
-                lead="",
-                jobs=d["jobs"],
-                projects=d["projects"],
-                rev=d["rev"] + 1,
-            )
-            d.clear()
-            d.update(saved)
-            for member in d["members"]:
-                for key in ("probeSig", "lastProbe", "session"):
-                    member.pop(key, None)
-        return {}
+            require(not d.get("batch") and not d.get("unresolved") and not any(busy(j) for j in d["jobs"]),
+                    "请先结清未完成任务")
+            require(not d.get("nativeGrants") and not d.get("beaverGrant") and not os.path.lexists(home().parent/"受管安装"),
+                    "请先核对并撤销现有登记，不能通过备份更换授权")
+            # Restore preferences only. No old jobs, endpoints, usage or grants are imported.
+            import panel
+            draft = saved.get("panelDraft") or saved.get("panelActive")
+            if draft:
+                d["panelDraft"] = panel.checked(draft)
+            d["panelBook"] = 0 if saved.get("panelBook") == 0 else 2
+            d.update(paused=True, tickets=[], rev=d["rev"]+1)
+            d["accessRev"] = d["rev"]
+        return {"restored": "preferences", "paused": True}
     if op == "backup":
         with store() as d:
             require(
@@ -2014,8 +1969,9 @@ def action(a):
                 d["codexLeadSig"] = setup_flow.fingerprint("codex", s["endpoint"])
             return {"requested": m["model"], "verified": False, "leadMode": "cli"}
     if op == "state":
-        tools = clients.scan()
         with store() as d:
+            require(not d.get("sealedLegacyJobs"), "迁前原件封存，仅允许面板核对状态")
+            tools = clients.scan()
             payload = {
                 **{
                     k: v
