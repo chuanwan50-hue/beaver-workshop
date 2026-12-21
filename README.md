@@ -6,11 +6,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.18/Beaver-Workshop-0.1.18-Mac.zip"><img src="docs/home/mac.png" height="40" alt="下载 Mac 版 0.1.18"></a>&nbsp;&nbsp;
-  <a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.18/Beaver-Workshop-0.1.18-Windows-x64.zip"><img src="docs/home/windows.png" height="40" alt="下载 Windows 版 0.1.18"></a>
+  <a href="https://beava.pages.dev/download/workshop/v0.1.18/mac"><img src="docs/home/mac.png" height="40" alt="下载 Mac 版 0.1.18"></a>&nbsp;&nbsp;
+  <a href="https://beava.pages.dev/download/workshop/v0.1.18/windows"><img src="docs/home/windows.png" height="40" alt="下载 Windows 版 0.1.18"></a>
 </p>
 
-<p align="center"><sub><a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.18/SHA256.txt">核对文件</a>　·　<a href="https://beava.pages.dev/">访问官网</a></sub></p>
+<p align="center"><sub>上方按钮提供中文文件名　·　<a href="https://beava.pages.dev/SHA256-v0.1.18-v1.1.5.txt">核对文件</a>　·　GitHub 备用下载（英文文件名）　<a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.18/Beaver-Workshop-0.1.18-Mac.zip">Mac</a>　·　<a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/download/v0.1.18/Beaver-Workshop-0.1.18-Windows-x64.zip">Windows</a></sub></p>
 
 <p align="center">Mac · Windows 0.1.18　·　<a href="https://github.com/chuanwan50-hue/beaver-workshop/releases/tag/v0.1.18">版本说明和校验值</a>　·　<a href="GUIDE.md">使用指南</a>　·　<a href="BUILD.md">源码构建</a></p>
 
