@@ -1,0 +1,2 @@
+8dfb37a6e515e8abd76daa6eba3e264d126fa41c4b85426b2b4f7ed3cf35f8dc  Beaver-Workshop-0.2.0-dev.9-Mac.zip
+df1988156ec71e3861c54ce1ac785a2ed237331729d83ba8882d0271befa2f91  Beaver-Workshop-0.2.0-dev.9-Windows-x64.zip

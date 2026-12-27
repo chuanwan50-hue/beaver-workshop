@@ -1,40 +1,19 @@
-# 河狸工坊 0.1.18
+# 河狸工坊 0.2.0-dev.9 双端隔离候选源码
 
-普通版 Mac 和 Windows 共用一份 `源码/core`。本版内置分享版手册 1.1.5。应用、窗口和快捷方式名称为「河狸工坊」，主界面标明版本。
+本标签包含普通版程序源码和安装器，测试资料不随标签发布。安装、回退和诊断见 kit/先读我.txt。禁止把本候选直接覆盖到正式版。发行签名、公证以及真实桌面和原聊天表现分别验收。
 
-## 离线构建
+## 构建
 
-在 Apple 芯片 Mac 上使用带 Swift 的命令行工具、Python 3.9 或更高版本、.NET 10 SDK 和离线 NuGet 软件包目录。运行时、宿主程序和大图使用同版附件中的资源，源码包不重复收录。构建前请核对可信附件的校验值，将两个附件分别解压到独立目录。脚本逐件核对 `Mac依赖.sha256` 与 `Windows依赖.sha256`，只取清单内的文件。
-
-以源码目录为当前目录。在以下示例中把依赖位置改成自己的绝对路径。输出目录应为空，且与依赖和源码分开。
+下载本标签的源码后，在源码根运行 `shasum -a 256 -c source.sha256`。需要 Apple 芯片 Mac、Swift 6.4、Python 3.12 及 Node。work/ui.py 为两张页面的生成入口。可在全新本机工作副本中执行以下操作。
 
 ```sh
-export BEAVER_MAC_DEPS="/path/to/Mac/河狸工坊.app/Contents/Resources"
-export BEAVER_WIN_DEPS="/path/to/Windows/BeaverWorkshop"
-export DOTNET_ROOT="/path/to/dotnet"
-export BEAVER_PACKAGES="/path/to/offline-packages"
-export BEAVER_OUT="/path/to/build-output"
-python3 -B 构建.py all
-python3 -B 离线核验.py
-python3 -B 打包.py
-python3 -B 验包.py
+python3.12 -IB work/ui.py
+python3.12 -IB work/assemble.py "$OUT" "$MAC_RESOURCES" "$WINDOWS_ROOT" "$DOTNET_ROOT" "$PACKAGES" "$NET48"
 ```
 
-单端构建时用 `构建.py Mac` 或 `构建.py Windows`。两端验包需要完整产物。离线包目录应有与 SDK 相符的 Windows x64 运行时、Windows Desktop 引用及运行时、应用宿主和 WebView2 1.0.2903.40。执行过离线还原的 NuGet 全局包目录可作缓存。构建时只使用所给软件包源，关闭在线审核和遥测。全套输出默认在源码目录的上一级，编译中间文件放在输出目录的「过程」中。已有构建不覆盖，重建请换空目录。
+- OUT 是不存在的本机输出目录。MAC_RESOURCES 为已核正式版 0.1.18 的河狸工坊.app/Contents/Resources，WINDOWS_ROOT 为同版 BeaverWorkshop。按 src 中两端的依赖清单逐件校验，仅取运行库和图标。
+- DOTNET_ROOT 为 Mac 版 .NET SDK 10.0.405 目录，PACKAGES 为微软官方 NuGet 离线缓存，含 .NET 10.0.16 的 win-x64 宿主包、运行库、WindowsDesktop 参考库及 Microsoft.Web.WebView2 1.0.2903.40。在本机 APFS 同卷复制缓存后离线编译，不改原件。win/Beaver.csproj 是主程序交叉构建项目。
+- NET48 为 NuGet 官方 Microsoft.NETFramework.ReferenceAssemblies.net48 1.0.3 nupkg 文件，仅取六个参考程序集元数据编译两只 Windows 辅助程序。按 NuGet 官方目录 SHA-512 逐字校验。该包不随源码或成品分发，授权见 https://github.com/Microsoft/dotnet/blob/master/LICENSE 。此次离线环境的包签名时间戳链未通过本机信任验证，未调整信任设置。另有 Windows 本机编译路线 work/send.py 和 win/build.ps1，需对应工具，不能将两种构建结果混用。
+- 两端共享 src/v3/shared、src/源码/core 和两张页面，原聊天入口在 native_bridge.py、codex_native.py、bot_actions.py。桌面适配见 src/源码/Mac 和 Windows。工具、附件、辅助服务和模型调用按实际权限开放。此包不含用户登录、私有资料或任何真实调用权限。
+- 重新构建的二进制文件须独立验包。Mac 本地签名与 Windows 二进制结构无误均不代表实际安装、界面、第三方接入或正式发布通过。
 
-## 核验范围
-
-- `构建/Mac/河狸工坊.app` 使用 Swift 原生主程序和原窗面板，要求 macOS 14 或更高版本。程序绑定本次资源摘要。脚本使用本机临时签名，未做开发者签名或公证。
-- `构建/Windows/BeaverWorkshop` 为 Windows x64 自包含应用，需 WebView2。完整解压后使用「安装河狸工坊.exe」，主程序只从已登记位置打开。打包脚本不添加数字签名。
-- `两端包` 内含两个程序压缩包、源码压缩包、逐件清单和整包摘要。验包逐项比较压缩内容、构建实物、依赖、三份核心、版本、暖黄资源及签名状态。
-- 离线核验用 Mac 自带的打包运行时分别执行两个包内的核心，数据用临时虚构样本。覆盖首页、规则、任务、暂停、手册、旧库升级和收件校验。该检查不启动安装器、不发送任务，也不能替代 Windows 真机开窗和系统安装测试。
-
-## 更新和回退
-
-Mac 使用正式标识 `org.legionopen.beaver.workshop`，核对原应用的标识、版本、签名和文件完整性。Windows 识别旧解压目录并保留原程序，安装到独立目录，优先建议 D 或 E 盘，不可用时使用当前用户的程序目录。两端沿用原来的用户资料区或已核准的便携资料位置，不自动合并多份资料。
-
-首次读取受支持的第 1 至 3 代旧库时，先检查未结任务，在原数据目录写出 `pre-v4-*.backup`，核对后再通过数据库事务升级到第 4 代。历史记录保留，暂停新单，旧分工需核对，旧授权不再生效。未结任务和无法核准的数据库会阻止转换。不要用旧程序写入已升级的库。
-
-原生安装时的程序切换失败会尝试回退。数据库转换与程序切换分开，转换失败保留原库。保留旧程序与备份不代表可以恢复旧权限。没有原登记、精确服务证据或有效授权时，受管入口拒绝发送。离线签发仅服务于核准的本机回环。
-
-旧版构建脚本和旧测试可从 [0.1.17 源码](https://github.com/chuanwan50-hue/beaver-workshop/tree/v0.1.17) 查阅。
